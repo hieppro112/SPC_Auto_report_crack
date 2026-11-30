@@ -19,6 +19,10 @@ namespace auto_scan_crack
         /// <summary>Thời gian bù thêm cho mỗi PO (giây).</summary>
         private const int ExtraSeconds = 10;
 
+        /// <summary>Tra GOODCNT không thấy thì thử lại: mỗi 2 giây, tối đa 30 giây.</summary>
+        private static readonly TimeSpan GoodCountRetryInterval = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan GoodCountWaitTimeout = TimeSpan.FromSeconds(30);
+
         private static readonly string PoTimerFile = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "auto_scan_crack", "po_timer.json");
@@ -55,26 +59,39 @@ namespace auto_scan_crack
         /// </summary>
         private async Task StartPoTimerAsync(string po, DateTime startedAt)
         {
-            int? good;
-            try
+            // Dữ liệu PO có thể chỉ được ghi vào DB sau khi WorkSupportSystem xử lý xong (chậm vài giây)
+            // → chưa thấy (hoặc GOODCNT = 0) thì tra lại mỗi 2 giây, tối đa 30 giây rồi mới báo lỗi.
+            int? good = null;
+            var deadline = DateTime.Now + GoodCountWaitTimeout;
+            for (int attempt = 1; ; attempt++)
             {
-                good = await PoRepository.GetGoodCountAsync(po);
-            }
-            catch (Exception ex)
-            {
-                ShowError("KHÔNG LẤY ĐƯỢC GOODCNT", $"PO: {po}\nKhông tính được thời gian cho PO.\n{ex.Message}");
-                return;
+                try
+                {
+                    good = await PoRepository.GetGoodCountAsync(po);
+                }
+                catch (Exception ex)
+                {
+                    ShowError("KHÔNG LẤY ĐƯỢC GOODCNT", $"PO: {po}\nKhông tính được thời gian cho PO.\n{ex.Message}");
+                    return;
+                }
+
+                if (good > 0 || DateTime.Now + GoodCountRetryInterval > deadline) break;
+
+                SetStatus($"PO: {po} | Chưa thấy GOODCNT trong DB — thử lại lần {attempt + 1} sau {GoodCountRetryInterval.TotalSeconds:0} giây...");
+                await Task.Delay(GoodCountRetryInterval);
             }
 
             if (good is null)
             {
                 ShowError("KHÔNG TÌM THẤY PO TRONG DB",
-                    $"PO {po} không có trong MANUFA_F_PD_DT_ASSIST nên không tính được thời gian.");
+                    $"Sau {GoodCountWaitTimeout.TotalSeconds:0} giây PO {po} vẫn chưa có trong MANUFA_F_PD_DT_ASSIST " +
+                    "nên không tính được thời gian.");
                 return;
             }
             if (good <= 0)
             {
-                ShowError("GOODCNT = 0", $"PO {po} có GOODCNT = {good} nên không đặt thời gian nhắc.");
+                ShowError("GOODCNT = 0",
+                    $"Sau {GoodCountWaitTimeout.TotalSeconds:0} giây PO {po} vẫn có GOODCNT = {good} nên không đặt thời gian nhắc.");
                 return;
             }
 
