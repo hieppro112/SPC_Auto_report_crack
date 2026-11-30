@@ -203,7 +203,10 @@ namespace auto_scan_crack
             try
             {
                 tab.View.Focus();   // để phím gõ tự động đi vào trang web của tab này
-                var error = await automation.RunAsync(terminalId, msnv, po);
+                // Ca làm theo giờ hiện tại: 06:00–17:59 chọn 1S, 18:00–05:59 sáng hôm sau chọn 2S
+                var shift = WebAutomation.ShiftFor(DateTime.Now);
+                SetStatus($"[{tab.Title}] Đã quét PO: {po} — Shift {shift} — đang điền Terminal ID, chọn Shift, Login, nhập MSNV và PO...");
+                var error = await automation.RunAsync(terminalId, msnv, po, shift);
                 if (error is null)
                 {
                     SetStatus($"[{tab.Title}] PO: {po} | Đã Login (Terminal \"{terminalId}\"), nhập MSNV \"{msnv}\" và nhập PO  ({DateTime.Now:HH:mm:ss})");
@@ -422,6 +425,7 @@ namespace auto_scan_crack
         private void ShowError(string title, string message, IInputElement? focusAfter = null)
         {
             SetStatus($"{title}: {message.Replace('\n', ' ')}  ({DateTime.Now:HH:mm:ss})");
+            ErrorLog.Write(title, message);   // lưu lại để đọc sau (thông báo tự đóng sau 5 giây)
 
             _alert?.Close();   // chỉ giữ 1 cảnh báo mới nhất
             // Không đặt Owner: nếu cửa sổ chính bị thu nhỏ thì cảnh báo vẫn hiện

@@ -45,14 +45,26 @@ namespace auto_scan_crack
             }
         }
 
-        /// <summary>Trang web báo người dùng vừa bấm POFinish khi chưa đủ giờ.</summary>
+        /// <summary>Trang web báo người dùng vừa bấm POFinish khi còn khóa (chưa đủ giờ, hoặc đủ giờ nhưng chưa bấm KẾT THÚC).</summary>
         private void OnPoFinishBlocked(string po)
         {
             var state = _poTimerState;
             var left = state is not null && state.Po == po ? state.EndAt - DateTime.Now : TimeSpan.Zero;
-            ShowError("CHƯA ĐỦ THỜI GIAN CHO PO",
-                $"PO: {po}\nCòn {FormatDuration(left > TimeSpan.Zero ? left : TimeSpan.Zero)} nữa mới được nhấn POFinish.\n" +
-                "Vui lòng chờ hết thời gian rồi nhấn lại.");
+            if (left > TimeSpan.Zero)
+            {
+                ShowError("CHƯA ĐỦ THỜI GIAN CHO PO",
+                    $"PO: {po}\nCòn {FormatDuration(left)} nữa mới được nhấn POFinish.\n" +
+                    "Vui lòng chờ hết thời gian rồi nhấn lại.");
+                return;
+            }
+
+            // Đã đủ giờ nhưng chưa xác nhận → hiện lại cửa sổ góc phải để người dùng bấm KẾT THÚC
+            if (state is not null && state.Po == po)
+            {
+                _poPromptSnoozeUntil = DateTime.MinValue;
+                ShowPoFinishPrompt(state);
+            }
+            SetStatus($"PO {po} đã đủ giờ — bấm KẾT THÚC ở cửa sổ góc phải rồi mới nhấn được POFinish.");
         }
     }
 }

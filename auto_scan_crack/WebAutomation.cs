@@ -56,6 +56,17 @@ namespace auto_scan_crack
         /// <summary>Nhãn PO hiện ra sau khi nhập MSNV thành công.</summary>
         public const string PoLabelSelector = "#lblPO";
 
+        /// <summary>Giờ bắt đầu ca 1 (06:00) và ca 2 (18:00).</summary>
+        public const int Shift1StartHour = 6;
+        public const int Shift2StartHour = 18;
+
+        /// <summary>
+        /// Shift chọn trên trang Login theo giờ hiện tại:
+        /// 06:00–17:59 → "1S"; 18:00–05:59 sáng hôm sau → "2S" (ca đêm qua ngày).
+        /// </summary>
+        public static string ShiftFor(DateTime now) =>
+            now.Hour >= Shift1StartHour && now.Hour < Shift2StartHour ? "1S" : "2S";
+
         /// <summary>Tiền tố id của combobox Shift (các ô ẩn: _SelVal, _hidSelKeys, _hidSelItems, _btnListSelect).</summary>
         public const string ShiftPrefix = "ddlShiftCD";
 
@@ -140,7 +151,8 @@ namespace auto_scan_crack
         /// Script khóa nút POFinish khi PO chưa đủ thời gian.
         /// - Chỉ khóa nếu trang đang hiện đúng số PO đang đếm giờ (trang của PO khác vẫn bấm bình thường).
         /// - Chặn click / chạm / Enter vào nút ngay từ pha capture nên sự kiện của trang (postback) không chạy.
-        /// - Làm mờ nút và hiện thời gian còn lại đè lên nút; hết giờ thì tự mở khóa (không cần app báo).
+        /// - Làm mờ nút và hiện thời gian còn lại đè lên nút. Hết giờ vẫn KHÓA (nhãn "BẤM KẾT THÚC Ở GÓC PHẢI")
+        ///   cho đến khi người dùng bấm KẾT THÚC ở cửa sổ góc phải → app gỡ khóa.
         /// - Bấm vào lúc đang khóa → báo về app ({type:'poFinishBlocked'}) để hiện cảnh báo.
         /// Không đổi value/disabled của nút để không ảnh hưởng dữ liệu postback của ASP.NET.
         /// <paramref name="po"/> = null → bỏ khóa.
@@ -154,9 +166,10 @@ namespace auto_scan_crack
                   if (window.__poFinishLockHooked) { window.__poFinishLockApply && window.__poFinishLockApply(); return; }
                   window.__poFinishLockHooked = true;
                   const SEL = {{Js(PoFinishButtonSelector)}};
+                  // Khóa đến khi app gỡ (người dùng bấm KẾT THÚC), kể cả khi đã hết giờ
                   const active = () => {
                     const L = window.__poFinishLock;
-                    if (!L || Date.now() >= L.endAt || !document.body) return null;
+                    if (!L || !document.body) return null;
                     return document.body.innerText.includes(L.po) ? L : null;
                   };
                   const fmt = ms => {
@@ -196,11 +209,14 @@ namespace auto_scan_crack
                       if (badge) badge.style.display = 'none';
                       return;
                     }
-                    const left = fmt(L.endAt - Date.now());
+                    const ms = L.endAt - Date.now();
+                    const left = fmt(ms);
                     b.dataset.poLocked = '1';
                     b.style.opacity = '0.35';
                     b.style.cursor = 'not-allowed';
-                    b.title = 'Chưa đủ thời gian cho PO ' + L.po + ' — còn ' + left;
+                    b.title = ms > 0
+                      ? 'Chưa đủ thời gian cho PO ' + L.po + ' — còn ' + left
+                      : 'Đã đủ giờ — bấm KẾT THÚC ở góc phải màn hình để mở POFinish';
                     if (!badge || !badge.isConnected) {
                       badge = document.createElement('div');
                       badge.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;display:flex;' +
@@ -212,7 +228,9 @@ namespace auto_scan_crack
                     badge.style.left = r.left + 'px'; badge.style.top = r.top + 'px';
                     badge.style.width = r.width + 'px'; badge.style.height = r.height + 'px';
                     badge.style.display = (r.width && r.height) ? 'flex' : 'none';
-                    badge.innerHTML = '<span style="font-size:11px">CHƯA ĐỦ GIỜ</span><span>' + left + '</span>';
+                    badge.innerHTML = ms > 0
+                      ? '<span style="font-size:11px">CHƯA ĐỦ GIỜ</span><span>' + left + '</span>'
+                      : '<span style="font-size:11px">BẤM KẾT THÚC</span><span style="font-size:11px">Ở GÓC PHẢI</span>';
                   };
                   window.__poFinishLockApply = apply;
                   setInterval(apply, 500);
@@ -238,8 +256,9 @@ namespace auto_scan_crack
         /// - Trang khác: không làm gì, trả về lỗi.
         /// Trả về null nếu thành công, ngược lại trả về thông báo lỗi.
         /// </summary>
-        public async Task<string?> RunAsync(string terminalId, string msnv, string po, string shift = "1S")
+        public async Task<string?> RunAsync(string terminalId, string msnv, string po, string? shift = null)
         {
+            shift ??= ShiftFor(DateTime.Now);
             _terminalId = terminalId;
             _anotherProcessSeen = false;
 
