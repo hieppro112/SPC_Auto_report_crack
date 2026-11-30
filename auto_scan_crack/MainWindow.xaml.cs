@@ -425,6 +425,7 @@ namespace auto_scan_crack
         private void ShowError(string title, string message, IInputElement? focusAfter = null)
         {
             SetStatus($"{title}: {message.Replace('\n', ' ')}  ({DateTime.Now:HH:mm:ss})");
+            ErrorLog.Write(title, message);   // lưu lại để đọc sau (thông báo tự đóng sau 5 giây)
 
             _alert?.Close();   // chỉ giữ 1 cảnh báo mới nhất
             // Không đặt Owner: nếu cửa sổ chính bị thu nhỏ thì cảnh báo vẫn hiện
