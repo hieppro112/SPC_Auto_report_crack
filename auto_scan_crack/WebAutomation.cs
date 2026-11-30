@@ -56,6 +56,17 @@ namespace auto_scan_crack
         /// <summary>Nhãn PO hiện ra sau khi nhập MSNV thành công.</summary>
         public const string PoLabelSelector = "#lblPO";
 
+        /// <summary>Giờ bắt đầu ca 1 (06:00) và ca 2 (18:00).</summary>
+        public const int Shift1StartHour = 6;
+        public const int Shift2StartHour = 18;
+
+        /// <summary>
+        /// Shift chọn trên trang Login theo giờ hiện tại:
+        /// 06:00–17:59 → "1S"; 18:00–05:59 sáng hôm sau → "2S" (ca đêm qua ngày).
+        /// </summary>
+        public static string ShiftFor(DateTime now) =>
+            now.Hour >= Shift1StartHour && now.Hour < Shift2StartHour ? "1S" : "2S";
+
         /// <summary>Tiền tố id của combobox Shift (các ô ẩn: _SelVal, _hidSelKeys, _hidSelItems, _btnListSelect).</summary>
         public const string ShiftPrefix = "ddlShiftCD";
 
@@ -245,8 +256,9 @@ namespace auto_scan_crack
         /// - Trang khác: không làm gì, trả về lỗi.
         /// Trả về null nếu thành công, ngược lại trả về thông báo lỗi.
         /// </summary>
-        public async Task<string?> RunAsync(string terminalId, string msnv, string po, string shift = "1S")
+        public async Task<string?> RunAsync(string terminalId, string msnv, string po, string? shift = null)
         {
+            shift ??= ShiftFor(DateTime.Now);
             _terminalId = terminalId;
             _anotherProcessSeen = false;
 
