@@ -8,8 +8,9 @@ namespace auto_scan_crack
 {
     /// <summary>
     /// Đếm giờ cho PO: thời gian = GOODCNT × 7 giây + 10 giây bù (GOODCNT lấy từ MANUFA_F_PD_DT_ASSIST).
-    /// Hết giờ → thông báo toàn màn hình nhắc người dùng, chỉ đóng khi bấm ĐÓNG.
-    /// Trạng thái được lưu ra file để tắt/mở lại app vẫn tiếp tục đếm.
+    /// Hết giờ → cửa sổ nhỏ góc phải (CHƯA XONG / KẾT THÚC), không che màn hình.
+    /// Nút POFinish trên web vẫn khóa sau khi hết giờ, chỉ mở khi người dùng bấm KẾT THÚC.
+    /// Trạng thái được lưu ra file để tắt/mở lại app vẫn tiếp tục đếm (và vẫn khóa nếu chưa KẾT THÚC).
     /// </summary>
     public partial class MainWindow
     {
@@ -79,6 +80,7 @@ namespace auto_scan_crack
 
             var state = new PoTimerState(po, good.Value, startedAt,
                 startedAt.AddSeconds(good.Value * SecondsPerPiece + ExtraSeconds));
+            ClosePoFinishPrompt();   // PO mới thay PO cũ → bỏ cửa sổ nhắc của PO cũ
             _poTimerState = state;
             SavePoTimer(state);
             UpdatePoFinishLock();   // chưa đủ giờ → khóa nút POFinish trên web
@@ -103,29 +105,74 @@ namespace auto_scan_crack
                 return;
             }
 
-            // Hết giờ
+            // Hết giờ: GIỮ trạng thái (POFinish vẫn khóa) cho đến khi người dùng bấm KẾT THÚC ở cửa sổ góc phải.
+            // Trong lúc chờ: đếm thời gian quá giờ; bấm CHƯA XONG thì vài phút sau nhắc lại.
+            var overtime = -remaining;
+            lblPoTimerCaption.Text = $"PO {state.Po} đã đủ giờ — chờ bấm KẾT THÚC";
+            lblPoRemaining.Text = "Quá giờ +" + FormatDuration(overtime);
+
+            if (_poFinishPrompt is not null)
+                _poFinishPrompt.SetOvertime(overtime);
+            else if (DateTime.Now >= _poPromptSnoozeUntil)
+                ShowPoFinishPrompt(state);
+        }
+
+        // ===== Cửa sổ góc phải: CHƯA XONG / KẾT THÚC =====
+
+        /// <summary>Bấm CHƯA XONG → sau bao lâu thì hiện lại cửa sổ nhắc.</summary>
+        private static readonly TimeSpan PoPromptSnooze = TimeSpan.FromMinutes(5);
+
+        private PoFinishPromptWindow? _poFinishPrompt;
+        private DateTime _poPromptSnoozeUntil = DateTime.MinValue;
+
+        private void ShowPoFinishPrompt(PoTimerState state)
+        {
+            if (_poFinishPrompt is not null) return;
+
+            SystemSounds.Exclamation.Play();
+            var total = TimeSpan.FromSeconds(state.GoodCount * SecondsPerPiece + ExtraSeconds);
+            var prompt = new PoFinishPromptWindow(state.Po,
+                $"GOODCNT {state.GoodCount} × {SecondsPerPiece}s + {ExtraSeconds}s = {FormatDuration(total)}\n" +
+                $"Bắt đầu {state.StartedAt:HH:mm:ss} — đủ giờ lúc {state.EndAt:HH:mm:ss}");
+            prompt.SetOvertime(DateTime.Now - state.EndAt);
+            prompt.Closed += (_, _) =>
+            {
+                if (_poFinishPrompt != prompt) return;
+                _poFinishPrompt = null;
+                if (prompt.Finished) FinishPo(state.Po);
+                else
+                {
+                    _poPromptSnoozeUntil = DateTime.Now + PoPromptSnooze;
+                    SetStatus($"PO {state.Po} chưa xong — sẽ nhắc lại lúc {_poPromptSnoozeUntil:HH:mm}. POFinish vẫn khóa.");
+                }
+                Activate();          // trả focus về app để máy quét nhập đúng chỗ
+                txtPO.Focus();
+            };
+            _poFinishPrompt = prompt;
+            prompt.Show();
+            SetStatus($"Đã đủ thời gian cho PO {state.Po} — làm xong thì bấm KẾT THÚC ở góc phải  ({DateTime.Now:HH:mm:ss})");
+        }
+
+        /// <summary>Người dùng bấm KẾT THÚC: bỏ đếm giờ PO và mở khóa nút POFinish trên web.</summary>
+        private void FinishPo(string po)
+        {
+            if (_poTimerState?.Po != po) return;   // đã sang PO khác
             _poTimerState = null;
             _poTimer.Stop();
             SavePoTimer(null);
-            UpdatePoFinishLock();   // đủ giờ → mở khóa nút POFinish
+            UpdatePoFinishLock();
             lblPoTimerCaption.Text = "Thời gian PO";
-            lblPoRemaining.Text = $"Đã đủ ({state.Po})";
-            ShowPoReminder(state);
+            lblPoRemaining.Text = $"Đã kết thúc ({po})";
+            SetStatus($"PO {po}: đã bấm KẾT THÚC — nút POFinish trên web đã mở  ({DateTime.Now:HH:mm:ss})");
         }
 
-        private void ShowPoReminder(PoTimerState state)
+        /// <summary>Đóng cửa sổ nhắc của PO cũ (khi bắt đầu PO mới) mà không coi là CHƯA XONG/KẾT THÚC.</summary>
+        private void ClosePoFinishPrompt()
         {
-            SystemSounds.Exclamation.Play();
-            var total = TimeSpan.FromSeconds(state.GoodCount * SecondsPerPiece + ExtraSeconds);
-            var reminder = new AlertWindow(
-                "ĐÃ ĐỦ THỜI GIAN CHO PO",
-                $"PO: {state.Po}\n" +
-                $"GOODCNT {state.GoodCount} × {SecondsPerPiece} giây + {ExtraSeconds} giây bù = {FormatDuration(total)}\n" +
-                $"Bắt đầu {state.StartedAt:HH:mm:ss dd/MM} — Kết thúc {state.EndAt:HH:mm:ss dd/MM}",
-                autoCloseSeconds: 0,            // quan trọng: không tự đóng, phải bấm ĐÓNG
-                backgroundColor: "#E65100");
-            reminder.Show();
-            SetStatus($"Đã đủ thời gian cho PO {state.Po}  ({DateTime.Now:HH:mm:ss})");
+            var prompt = _poFinishPrompt;
+            _poFinishPrompt = null;
+            prompt?.Close();
+            _poPromptSnoozeUntil = DateTime.MinValue;
         }
 
         private static void SavePoTimer(PoTimerState? state)
