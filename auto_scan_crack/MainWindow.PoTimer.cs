@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Media;
 using System.Text.Json;
@@ -7,15 +8,16 @@ using auto_scan_crack.Database;
 namespace auto_scan_crack
 {
     /// <summary>
-    /// Đếm giờ cho PO: thời gian = GOODCNT × 7 giây + 10 giây bù (GOODCNT lấy từ MANUFA_F_PD_DT_ASSIST).
+    /// Đếm giờ cho PO: thời gian = GOODCNT × (giây/sản phẩm) + 10 giây bù.
+    /// - GOODCNT = AMNT − BADCNT (MANUFA_F_PD_DT_ASSIST).
+    /// - Giây/sản phẩm = perform_second theo kích thước D (tên SP → D → KVH.dbo.CrackTimmerMaster);
+    ///   không tra được thì dùng 7 giây.
     /// Hết giờ → cửa sổ nhỏ góc phải (CHƯA XONG / KẾT THÚC), không che màn hình.
     /// Nút POFinish trên web vẫn khóa sau khi hết giờ, chỉ mở khi người dùng bấm KẾT THÚC.
     /// Trạng thái được lưu ra file để tắt/mở lại app vẫn tiếp tục đếm (và vẫn khóa nếu chưa KẾT THÚC).
     /// </summary>
     public partial class MainWindow
     {
-        private const int SecondsPerPiece = 7;
-
         /// <summary>Thời gian bù thêm cho mỗi PO (giây).</summary>
         private const int ExtraSeconds = 10;
 
@@ -27,7 +29,19 @@ namespace auto_scan_crack
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "auto_scan_crack", "po_timer.json");
 
-        private sealed record PoTimerState(string Po, int GoodCount, DateTime StartedAt, DateTime EndAt);
+        /// <param name="SecondsPerPiece">Giây/sản phẩm đã dùng để tính (file cũ không có → 0, coi như 7 giây).</param>
+        /// <param name="Basis">Nguồn của giây/sản phẩm, vd "D=10" hoặc "mặc định 7s (...)".</param>
+        private sealed record PoTimerState(string Po, int GoodCount, DateTime StartedAt, DateTime EndAt,
+                                           double SecondsPerPiece = PoRepository.DefaultSecondsPerPiece,
+                                           string? Basis = null)
+        {
+            public double Sps => SecondsPerPiece > 0 ? SecondsPerPiece : PoRepository.DefaultSecondsPerPiece;
+
+            /// <summary>Công thức hiển thị, vd "50 × 5.2672s (D=10) + 10s".</summary>
+            public string Formula =>
+                $"{GoodCount} × {Sps.ToString("0.####", CultureInfo.InvariantCulture)}s" +
+                (Basis is null ? "" : $" ({Basis})") + $" + {ExtraSeconds}s";
+        }
 
         private readonly DispatcherTimer _poTimer = new() { Interval = TimeSpan.FromSeconds(1) };
         private PoTimerState? _poTimerState;
@@ -48,6 +62,8 @@ namespace auto_scan_crack
 
             if (_poTimerState is not null)
             {
+                AppLog.Write($"Khôi phục đếm giờ PO {_poTimerState.Po} | {_poTimerState.Formula}" +
+                             $" | bắt đầu {_poTimerState.StartedAt:dd/MM HH:mm:ss} | đủ giờ lúc {_poTimerState.EndAt:dd/MM HH:mm:ss}");
                 lblCurrentPO.Text = _poTimerState.Po;
                 _poTimer.Start();
                 PoTimerTick();   // nếu đã hết giờ trong lúc tắt app thì nhắc ngay
@@ -95,8 +111,19 @@ namespace auto_scan_crack
                 return;
             }
 
+            // Giây/sản phẩm theo kích thước D (không tra được → 7 giây)
+            SetStatus($"PO: {po} | GOODCNT = {good} — đang tra thời gian/sản phẩm theo kích thước D...");
+            var piece = await PoRepository.GetSecondsPerPieceAsync(po);
+            AppLog.Write($"PO {po} | SP=\"{piece.ProductName ?? "(không có)"}\"" +
+                         $" | D={(piece.SizeD is { } d ? d.ToString("0.###", CultureInfo.InvariantCulture) : "?")}" +
+                         $" | giây/SP = {piece.SecondsPerPiece.ToString("0.####", CultureInfo.InvariantCulture)}" +
+                         (piece.IsDefault ? $" | {piece.Basis}" : " | theo CrackTimmerMaster"));
+
             var state = new PoTimerState(po, good.Value, startedAt,
-                startedAt.AddSeconds(good.Value * SecondsPerPiece + ExtraSeconds));
+                startedAt.AddSeconds(good.Value * piece.SecondsPerPiece + ExtraSeconds),
+                piece.SecondsPerPiece, piece.Basis);
+            AppLog.Write($"Bắt đầu đếm giờ PO {po} | {state.Formula} = {FormatDuration(state.EndAt - state.StartedAt)}" +
+                         $" | bắt đầu {state.StartedAt:HH:mm:ss} | đủ giờ lúc {state.EndAt:HH:mm:ss}");
             ClosePoFinishPrompt();   // PO mới thay PO cũ → bỏ cửa sổ nhắc của PO cũ
             _poTimerState = state;
             SavePoTimer(state);
@@ -117,7 +144,7 @@ namespace auto_scan_crack
             var remaining = state.EndAt - DateTime.Now;
             if (remaining > TimeSpan.Zero)
             {
-                lblPoTimerCaption.Text = $"PO còn lại ({state.GoodCount} × {SecondsPerPiece}s + {ExtraSeconds}s)";
+                lblPoTimerCaption.Text = $"PO còn lại ({state.GoodCount} × {state.Sps.ToString("0.####", CultureInfo.InvariantCulture)}s + {ExtraSeconds}s)";
                 lblPoRemaining.Text = FormatDuration(remaining);
                 return;
             }
@@ -147,9 +174,9 @@ namespace auto_scan_crack
             if (_poFinishPrompt is not null) return;
 
             SystemSounds.Exclamation.Play();
-            var total = TimeSpan.FromSeconds(state.GoodCount * SecondsPerPiece + ExtraSeconds);
+            var total = state.EndAt - state.StartedAt;
             var prompt = new PoFinishPromptWindow(state.Po,
-                $"GOODCNT {state.GoodCount} × {SecondsPerPiece}s + {ExtraSeconds}s = {FormatDuration(total)}\n" +
+                $"GOODCNT {state.Formula} = {FormatDuration(total)}\n" +
                 $"Bắt đầu {state.StartedAt:HH:mm:ss} — đủ giờ lúc {state.EndAt:HH:mm:ss}");
             prompt.SetOvertime(DateTime.Now - state.EndAt);
             prompt.Closed += (_, _) =>
