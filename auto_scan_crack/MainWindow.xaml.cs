@@ -164,6 +164,25 @@ namespace auto_scan_crack
             po = po.Trim().ToUpperInvariant();
             if (ScanClassifier.Classify(po) != ScanKind.Po) return;
 
+            // PO cũ còn đang đếm giờ (chưa đủ giờ / chưa bấm KẾT THÚC) mà nhân viên đưa PO khác vào → log chi tiết
+            var earlyOldPo = LogPoSwitchIfEarly(po);
+
+            // PO cũ CHƯA ĐỦ GIỜ → chặn, không cho chạy PO mới (kể cả quét lại đúng PO đó để đếm lại từ đầu).
+            // PO cũ đã đủ giờ nhưng chưa bấm KẾT THÚC → vẫn cho chạy (chỉ ghi log ở trên).
+            if (_poTimerState is { } running && running.EndAt > DateTime.Now)
+            {
+                var left = running.EndAt - DateTime.Now;
+                AppLog.Write($"{EarlySwitchTag} ĐÃ CHẶN quét PO {po}: PO {running.Po} còn thiếu {FormatDuration(left)} (đủ giờ lúc {running.EndAt:HH:mm:ss})");
+                ShowError("CHƯA ĐỦ THỜI GIAN PO ĐANG LÀM",
+                    running.Po == po
+                        ? $"PO {po} đang được đếm giờ, còn {FormatDuration(left)} nữa mới đủ (lúc {running.EndAt:HH:mm:ss}).\n" +
+                          "Không cần quét lại PO này."
+                        : $"PO {running.Po} còn {FormatDuration(left)} nữa mới đủ thời gian (lúc {running.EndAt:HH:mm:ss}).\n" +
+                          $"Chưa được chuyển sang PO {po}. Vui lòng làm xong PO {running.Po} trước.",
+                    txtPO);
+                return;
+            }
+
             if (_busy)
             {
                 ShowError("ĐANG CHẠY PO KHÁC", $"PO {lblCurrentPO.Text} đang chạy. Vui lòng đợi xong rồi mới quét PO {po}.");
@@ -234,6 +253,11 @@ namespace auto_scan_crack
                 _busy = false;
                 LockTabs(null);
                 HideBusyOverlay();
+
+                // Có PO cũ chưa xong nhưng PO mới không bắt đầu đếm được (lỗi web / WorkSupportSystem / DB)
+                if (earlyOldPo is not null && earlyOldPo != po && _poTimerState?.Po == earlyOldPo)
+                    AppLog.Write($"{EarlySwitchTag} PO mới {po} KHÔNG bắt đầu đếm giờ được → PO cũ {earlyOldPo} vẫn tiếp tục đếm (đủ giờ lúc {_poTimerState.EndAt:HH:mm:ss})");
+
                 AppLog.Write($"===== KẾT THÚC CHẠY PO {po} | {(DateTime.Now - poStartedAt).TotalSeconds:0.0}s =====");
             }
         }

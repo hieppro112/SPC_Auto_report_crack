@@ -122,6 +122,17 @@ namespace auto_scan_crack
             var state = new PoTimerState(po, good.Value, startedAt,
                 startedAt.AddSeconds(good.Value * piece.SecondsPerPiece + ExtraSeconds),
                 piece.SecondsPerPiece, piece.Basis);
+            // PO cũ chưa KẾT THÚC mà bị thay bởi PO này → ghi lại PO cũ bị bỏ ở trạng thái nào
+            if (_poTimerState is { } prev)
+            {
+                var rem = prev.EndAt - DateTime.Now;
+                AppLog.Write($"{EarlySwitchTag} ĐÃ THAY đếm giờ: PO cũ {prev.Po} bị bỏ " +
+                             (rem > TimeSpan.Zero
+                                 ? $"khi CHƯA ĐỦ GIỜ (còn thiếu {FormatDuration(rem)}, đủ giờ lúc {prev.EndAt:HH:mm:ss})"
+                                 : $"khi đã đủ giờ nhưng CHƯA bấm KẾT THÚC (quá {FormatDuration(-rem)})") +
+                             $" → bắt đầu đếm PO {po}");
+            }
+
             AppLog.Write($"Bắt đầu đếm giờ PO {po} | {state.Formula} = {FormatDuration(state.EndAt - state.StartedAt)}" +
                          $" | bắt đầu {state.StartedAt:HH:mm:ss} | đủ giờ lúc {state.EndAt:HH:mm:ss}");
             ClosePoFinishPrompt();   // PO mới thay PO cũ → bỏ cửa sổ nhắc của PO cũ
@@ -130,6 +141,47 @@ namespace auto_scan_crack
             UpdatePoFinishLock();   // chưa đủ giờ → khóa nút POFinish trên web
             _poTimer.Start();
             PoTimerTick();
+        }
+
+        // ===== Đổi PO khi PO cũ chưa xong (chưa đủ giờ, hoặc đủ giờ nhưng chưa bấm KẾT THÚC) =====
+
+        private const string EarlySwitchTag = "[ĐỔI PO SỚM]";
+
+        /// <summary>
+        /// Gọi ngay khi quét được PO: nếu PO cũ còn đang đếm giờ (chưa bấm KẾT THÚC) thì ghi log chi tiết.
+        /// Trả về số PO cũ (null nếu không có PO nào đang đếm).
+        /// </summary>
+        private string? LogPoSwitchIfEarly(string newPo)
+        {
+            var old = _poTimerState;
+            if (old is null) return null;   // PO trước đã KẾT THÚC → bình thường
+
+            var now = DateTime.Now;
+            var total = old.EndAt - old.StartedAt;
+            var elapsed = now - old.StartedAt;
+            var remaining = old.EndAt - now;
+            var percent = total.TotalSeconds > 0 ? elapsed.TotalSeconds / total.TotalSeconds : 0;
+
+            string status = remaining > TimeSpan.Zero
+                ? $"CHƯA ĐỦ GIỜ — còn thiếu {FormatDuration(remaining)} ({remaining.TotalSeconds:0}s), mới làm {percent:P0} thời gian"
+                : $"đã đủ giờ (quá {FormatDuration(-remaining)}) nhưng CHƯA bấm KẾT THÚC";
+
+            if (old.Po == newPo)
+                AppLog.Write($"{EarlySwitchTag} Quét LẠI đúng PO đang đếm {newPo} | {status}");
+            else
+                AppLog.Write($"{EarlySwitchTag} Quét PO mới {newPo} khi PO cũ {old.Po} {status}");
+
+            AppLog.Write($"{EarlySwitchTag}   PO cũ {old.Po}: {old.Formula} = {FormatDuration(total)}" +
+                         $" | bắt đầu {old.StartedAt:dd/MM HH:mm:ss} | đủ giờ lúc {old.EndAt:dd/MM HH:mm:ss}" +
+                         $" | đã làm {FormatDuration(elapsed)} | lúc quét {now:HH:mm:ss}");
+            AppLog.Write($"{EarlySwitchTag}   Người quét: MSNV \"{txtMsnv.Text.Trim()}\" | Terminal \"{txtTerminalId.Text.Trim()}\"" +
+                         $" | tab \"{SelectedTab?.Title ?? "?"}\" | cửa sổ KẾT THÚC đang mở: {(_poFinishPrompt is not null ? "có" : "không")}" +
+                         $" | app đang chạy PO khác: {(_busy ? "có" : "không")}");
+
+            // Ghi thêm vào error_log.txt để dễ tìm
+            ErrorLog.Write("ĐỔI PO SỚM",
+                $"PO cũ {old.Po} {status} | quét PO {newPo} | MSNV {txtMsnv.Text.Trim()} | đủ giờ lúc {old.EndAt:HH:mm:ss}");
+            return old.Po;
         }
 
         private void PoTimerTick()
