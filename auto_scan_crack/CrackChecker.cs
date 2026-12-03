@@ -40,16 +40,18 @@ namespace auto_scan_crack
               AND DateCreated >= DATEADD(HOUR, -48, GETDATE());
             """;
 
-        // Trùng máy + PO → cập nhật; đã OK (0) thì không lật lại 1
+        // Trùng máy + PO → cập nhật; đã OK (0) thì không lật lại 1 và giữ nguyên Description của lần OK
         private const string UpsertSql = """
             SET XACT_ABORT ON;
             BEGIN TRAN;
             UPDATE KVH.dbo.CheckCrackPr WITH (UPDLOCK, HOLDLOCK)
-            SET isCrack = CASE WHEN isCrack = 0 THEN 0 ELSE @isCrack END,
+            SET isCrack     = CASE WHEN isCrack = 0 THEN 0 ELSE @isCrack END,
+                Description = CASE WHEN isCrack = 0 THEN Description ELSE @description END,
                 DateCreated = GETDATE()
             WHERE CodeMachine = @machine AND Po = @po;
             IF @@ROWCOUNT = 0
-                INSERT INTO KVH.dbo.CheckCrackPr (CodeMachine, Po, isCrack) VALUES (@machine, @po, @isCrack);
+                INSERT INTO KVH.dbo.CheckCrackPr (CodeMachine, Po, isCrack, Description)
+                VALUES (@machine, @po, @isCrack, @description);
             COMMIT;
             """;
 
@@ -163,6 +165,15 @@ namespace auto_scan_crack
             double threshold = useFallback ? FallbackThresholdSeconds : piece.SecondsPerPiece * good!.Value;
             bool isCrack = longest < threshold;
 
+            // Mô tả lưu vào cột Description: thời lượng thực tế so với thời gian chuẩn phải đạt
+            var inv = CultureInfo.InvariantCulture;
+            string description =
+                $"Thực tế {longest.ToString("0.0", inv)}s / Chuẩn {threshold.ToString("0.0", inv)}s" +
+                (useFallback
+                    ? " (mặc định 30s - thiếu dữ liệu D/GOODCNT)"
+                    : $" ({good} × {piece.SecondsPerPiece.ToString("0.####", inv)}s, D={piece.SizeD?.ToString("0.###", inv)})") +
+                $" → {(isCrack ? $"THIẾU {(threshold - longest).ToString("0.0", inv)}s" : "ĐẠT")}";
+
             bool ok;
             try
             {
@@ -170,6 +181,7 @@ namespace auto_scan_crack
                 cmd.Parameters.Add("@machine", SqlDbType.VarChar, 100).Value = machine;
                 cmd.Parameters.Add("@po", SqlDbType.VarChar, 100).Value = po;
                 cmd.Parameters.Add("@isCrack", SqlDbType.Bit).Value = isCrack;
+                cmd.Parameters.Add("@description", SqlDbType.NVarChar, 500).Value = description;
                 await cmd.ExecuteNonQueryAsync();
                 ok = true;
             }
@@ -185,6 +197,7 @@ namespace auto_scan_crack
                          $" | GOODCNT={(good?.ToString() ?? "?")}" +
                          $" | ngưỡng {threshold:0.0}s" + (useFallback ? " (MẶC ĐỊNH - thiếu dữ liệu)" : "") +
                          $" | video dài nhất {longest:0.0}s → isCrack = {(isCrack ? 1 : 0)}" +
+                         $" | Description \"{description}\"" +
                          (ok ? " | đã ghi" : " | GHI LỖI"));
         }
 
