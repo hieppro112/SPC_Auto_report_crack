@@ -42,6 +42,7 @@ namespace auto_scan_crack
             AppLog.Write($"Đã nạp: Terminal ID \"{txtTerminalId.Text}\" | MSNV \"{txtMsnv.Text}\"");
             InitMsnvRotation();
             InitPoTimer();
+            InitCrackIdleTimer();
             // Mã quét/gõ được tự phân loại dù con trỏ ở ô nào → luôn để con trỏ ở ô QUÉT MÃ cho dễ thấy
             txtPO.Focus();
             await InitBrowserTabsAsync();
@@ -164,6 +165,10 @@ namespace auto_scan_crack
             po = po.Trim().ToUpperInvariant();
             if (ScanClassifier.Classify(po) != ScanKind.Po) return;
 
+            // Mỗi lần quét PO: kiểm tra thời lượng video các PO trong 24h → CheckCrackPr (luồng nền)
+            CrackChecker.RunInBackground($"quét PO {po}");
+            RestartCrackIdleTimer();   // đếm lại 5 phút
+
             // PO cũ còn đang đếm giờ (chưa đủ giờ / chưa bấm KẾT THÚC) mà nhân viên đưa PO khác vào → log chi tiết
             var earlyOldPo = LogPoSwitchIfEarly(po);
 
@@ -260,6 +265,28 @@ namespace auto_scan_crack
 
                 AppLog.Write($"===== KẾT THÚC CHẠY PO {po} | {(DateTime.Now - poStartedAt).TotalSeconds:0.0}s =====");
             }
+        }
+
+        // ===== Tự kiểm tra video khi không quét PO =====
+
+        /// <summary>Không quét PO trong khoảng này → tự chạy kiểm tra video (lặp lại mỗi 5 phút cho đến khi có PO mới).</summary>
+        private static readonly TimeSpan CrackIdleInterval = TimeSpan.FromMinutes(5);
+
+        private readonly System.Windows.Threading.DispatcherTimer _crackIdleTimer = new() { Interval = CrackIdleInterval };
+
+        private void InitCrackIdleTimer()
+        {
+            _crackIdleTimer.Tick += (_, _) =>
+                CrackChecker.RunInBackground($"tự động – {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
+            _crackIdleTimer.Start();
+            AppLog.Write($"[Crack] Tự kiểm tra video sau mỗi {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
+        }
+
+        /// <summary>Có PO mới được quét → đếm lại từ đầu 5 phút.</summary>
+        private void RestartCrackIdleTimer()
+        {
+            _crackIdleTimer.Stop();
+            _crackIdleTimer.Start();
         }
 
         // ===== WorkSupportSystem =====

@@ -133,7 +133,7 @@ namespace auto_scan_crack.Database
         private static PieceTime Default(string? productName, double? d, string reason) =>
             new(DefaultSecondsPerPiece, productName, d, true, $"mặc định {DefaultSecondsPerPiece:0}s ({reason})");
 
-        private static string LoadConnectionString()
+        internal static string LoadConnectionString()
         {
             var path = ConnectionFilePath;
             if (!File.Exists(path))
