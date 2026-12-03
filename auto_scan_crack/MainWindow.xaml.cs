@@ -34,10 +34,15 @@ namespace auto_scan_crack
 
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
+            AppLog.CleanupOld();
+            AppLog.Write($"=== KHỞI ĐỘNG | Ver {AppLog.AppVersion} | PC {Environment.MachineName} | user {Environment.UserName} ===");
+
             LoadTerminalId();
             txtMsnv.Text = LoadText(MsnvFile, "MSNV");
+            AppLog.Write($"Đã nạp: Terminal ID \"{txtTerminalId.Text}\" | MSNV \"{txtMsnv.Text}\"");
             InitMsnvRotation();
             InitPoTimer();
+            InitCrackIdleTimer();
             // Mã quét/gõ được tự phân loại dù con trỏ ở ô nào → luôn để con trỏ ở ô QUÉT MÃ cho dễ thấy
             txtPO.Focus();
             await InitBrowserTabsAsync();
@@ -107,9 +112,10 @@ namespace auto_scan_crack
                         break;
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 // bỏ qua tin nhắn không đúng định dạng
+                AppLog.Write("Bỏ qua tin nhắn từ web không đúng định dạng: " + ex.Message);
             }
         }
 
@@ -123,7 +129,9 @@ namespace auto_scan_crack
         private void HandleScannedCode(string raw)
         {
             var code = raw.Trim().ToUpperInvariant();
-            switch (ScanClassifier.Classify(code))
+            var kind = ScanClassifier.Classify(code);
+            AppLog.Write($"Quét mã: \"{code}\" → {kind}");
+            switch (kind)
             {
                 case ScanKind.Terminal:
                     txtTerminalId.Text = code;
@@ -156,6 +164,29 @@ namespace auto_scan_crack
         {
             po = po.Trim().ToUpperInvariant();
             if (ScanClassifier.Classify(po) != ScanKind.Po) return;
+
+            // Mỗi lần quét PO: kiểm tra thời lượng video các PO trong 24h → CheckCrackPr (luồng nền)
+            CrackChecker.RunInBackground($"quét PO {po}");
+            RestartCrackIdleTimer();   // đếm lại 5 phút
+
+            // PO cũ còn đang đếm giờ (chưa đủ giờ / chưa bấm KẾT THÚC) mà nhân viên đưa PO khác vào → log chi tiết
+            var earlyOldPo = LogPoSwitchIfEarly(po);
+
+            // PO cũ CHƯA ĐỦ GIỜ → chặn, không cho chạy PO mới (kể cả quét lại đúng PO đó để đếm lại từ đầu).
+            // PO cũ đã đủ giờ nhưng chưa bấm KẾT THÚC → vẫn cho chạy (chỉ ghi log ở trên).
+            if (_poTimerState is { } running && running.EndAt > DateTime.Now)
+            {
+                var left = running.EndAt - DateTime.Now;
+                AppLog.Write($"{EarlySwitchTag} ĐÃ CHẶN quét PO {po}: PO {running.Po} còn thiếu {FormatDuration(left)} (đủ giờ lúc {running.EndAt:HH:mm:ss})");
+                ShowError("CHƯA ĐỦ THỜI GIAN PO ĐANG LÀM",
+                    running.Po == po
+                        ? $"PO {po} đang được đếm giờ, còn {FormatDuration(left)} nữa mới đủ (lúc {running.EndAt:HH:mm:ss}).\n" +
+                          "Không cần quét lại PO này."
+                        : $"PO {running.Po} còn {FormatDuration(left)} nữa mới đủ thời gian (lúc {running.EndAt:HH:mm:ss}).\n" +
+                          $"Chưa được chuyển sang PO {po}. Vui lòng làm xong PO {running.Po} trước.",
+                    txtPO);
+                return;
+            }
 
             if (_busy)
             {
@@ -190,6 +221,8 @@ namespace auto_scan_crack
                     $"{tab?.Title ?? "Tab"} chưa tải xong. Vui lòng chờ trang web tải xong rồi quét lại PO.", txtPO);
                 return;
             }
+            AppLog.Write($"===== BẮT ĐẦU PO {po} | {tab.Title} | Terminal \"{terminalId}\" | MSNV \"{msnv}\" =====");
+            var poStartedAt = DateTime.Now;
             _busy = true;
             LockTabs(tab);
             lblCurrentPO.Text = po;
@@ -217,6 +250,7 @@ namespace auto_scan_crack
             }
             catch (Exception ex)
             {
+                AppLog.Write($"LỖI TỰ ĐỘNG (chi tiết) | PO {po} | {ex}");
                 ShowError("LỖI TỰ ĐỘNG", $"PO: {po} — {tab.Title}\n{ex.Message}");
             }
             finally
@@ -224,7 +258,35 @@ namespace auto_scan_crack
                 _busy = false;
                 LockTabs(null);
                 HideBusyOverlay();
+
+                // Có PO cũ chưa xong nhưng PO mới không bắt đầu đếm được (lỗi web / WorkSupportSystem / DB)
+                if (earlyOldPo is not null && earlyOldPo != po && _poTimerState?.Po == earlyOldPo)
+                    AppLog.Write($"{EarlySwitchTag} PO mới {po} KHÔNG bắt đầu đếm giờ được → PO cũ {earlyOldPo} vẫn tiếp tục đếm (đủ giờ lúc {_poTimerState.EndAt:HH:mm:ss})");
+
+                AppLog.Write($"===== KẾT THÚC CHẠY PO {po} | {(DateTime.Now - poStartedAt).TotalSeconds:0.0}s =====");
             }
+        }
+
+        // ===== Tự kiểm tra video khi không quét PO =====
+
+        /// <summary>Không quét PO trong khoảng này → tự chạy kiểm tra video (lặp lại mỗi 5 phút cho đến khi có PO mới).</summary>
+        private static readonly TimeSpan CrackIdleInterval = TimeSpan.FromMinutes(5);
+
+        private readonly System.Windows.Threading.DispatcherTimer _crackIdleTimer = new() { Interval = CrackIdleInterval };
+
+        private void InitCrackIdleTimer()
+        {
+            _crackIdleTimer.Tick += (_, _) =>
+                CrackChecker.RunInBackground($"tự động – {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
+            _crackIdleTimer.Start();
+            AppLog.Write($"[Crack] Tự kiểm tra video sau mỗi {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
+        }
+
+        /// <summary>Có PO mới được quét → đếm lại từ đầu 5 phút.</summary>
+        private void RestartCrackIdleTimer()
+        {
+            _crackIdleTimer.Stop();
+            _crackIdleTimer.Start();
         }
 
         // ===== WorkSupportSystem =====
@@ -244,9 +306,11 @@ namespace auto_scan_crack
                 return;
             }
 
+            AppLog.Write($"PO {po} | WorkSupportSystem đang chạy — chờ {WorkSupportDelaySeconds}s rồi nhập PO");
             for (int s = WorkSupportDelaySeconds; s > 0; s--)
             {
-                SetStatus($"PO: {po} | Sẽ nhập PO vào WorkSupportSystem sau {s} giây...");
+                // đếm ngược từng giây chỉ hiện trên màn hình, không ghi log (tránh 10 dòng lặp)
+                SetStatus($"PO: {po} | Sẽ nhập PO vào WorkSupportSystem sau {s} giây...", log: false);
                 await Task.Delay(1000);
             }
 
@@ -275,6 +339,7 @@ namespace auto_scan_crack
                 return;
             }
 
+            AppLog.Write($"PO {po} | Đã đưa WorkSupportSystem lên trước (PID {process.Id}) — gõ PO + Enter");
             await Task.Delay(300);
             await WorkSupportApp.TypeTextAsync(po);
             await Task.Delay(100);
@@ -391,10 +456,12 @@ namespace auto_scan_crack
             SetStatus("Ô Terminal ID / MSNV chỉ để hiển thị — cứ quét mã (mã máy, MSNV, PO), app tự đưa vào đúng ô.");
         }
 
-        private void SetStatus(string text)
+        /// <summary>Cập nhật thanh trạng thái; mặc định ghi luôn vào log (log: false cho dòng lặp như đếm ngược).</summary>
+        private void SetStatus(string text, bool log = true)
         {
             lblStatus.Text = text;
             _busyOverlay?.SetDetail(text);   // đang chạy PO → hiện bước đang làm trên lớp phủ
+            if (log) AppLog.Write(text);
         }
 
         private AlertWindow? _info;
@@ -402,6 +469,7 @@ namespace auto_scan_crack
         /// <summary>Thông báo màu xanh toàn màn hình, tự đóng sau vài giây.</summary>
         private void ShowInfo(string title, string message, int seconds)
         {
+            AppLog.Write($"THÔNG BÁO | {title} | {message}");
             _info?.Close();
             var info = new AlertWindow(title, message, seconds, "#2E7D32");
             info.Closed += (_, _) =>
@@ -424,7 +492,8 @@ namespace auto_scan_crack
         /// </summary>
         private void ShowError(string title, string message, IInputElement? focusAfter = null)
         {
-            SetStatus($"{title}: {message.Replace('\n', ' ')}  ({DateTime.Now:HH:mm:ss})");
+            SetStatus($"{title}: {message.Replace('\n', ' ')}  ({DateTime.Now:HH:mm:ss})", log: false);
+            AppLog.Write($"LỖI | {title} | {message}");
             ErrorLog.Write(title, message);   // lưu lại để đọc sau (thông báo tự đóng sau 5 giây)
 
             _alert?.Close();   // chỉ giữ 1 cảnh báo mới nhất

@@ -262,6 +262,8 @@ namespace auto_scan_crack
             _terminalId = terminalId;
             _anotherProcessSeen = false;
 
+            AppLog.Write($"[Web] PO {po} | Terminal \"{terminalId}\" | MSNV \"{msnv}\" | Shift {shift} | URL {_core.Source}");
+
             if (!await WaitPageReadyAsync(TimeSpan.FromSeconds(10)))
                 return "Trang web chưa tải xong.";
 
@@ -270,22 +272,32 @@ namespace auto_scan_crack
                 return LoggedInAnotherProcessError(terminalId);
 
             var title = (await GetPageTitleAsync()).ToLowerInvariant();
+            AppLog.Write($"[Web] Tiêu đề trang hiện tại: \"{title}\"");
 
+            string? result;
             if (title.Contains(PoEntryTitle.ToLowerInvariant()))
-                return await EnterPoAsync(po, "trang PO entry chưa hiện nhãn PO");
-
-            if (title.Contains(OperatorEntryTitle.ToLowerInvariant()))
-                return await EnterOperatorAndPoAsync(msnv, po);
-
-            if (title.Contains(LoginTitle.ToLowerInvariant()))
             {
-                var loginError = await LoginAsync(terminalId, shift);
-                if (loginError is not null)
-                    return loginError;
-                return await EnterOperatorAndPoAsync(msnv, po);
+                AppLog.Write("[Web] Đang ở PO entry → chỉ nhập PO");
+                result = await EnterPoAsync(po, "trang PO entry chưa hiện nhãn PO");
+            }
+            else if (title.Contains(OperatorEntryTitle.ToLowerInvariant()))
+            {
+                AppLog.Write("[Web] Đang ở Operator entry → nhập MSNV rồi PO");
+                result = await EnterOperatorAndPoAsync(msnv, po);
+            }
+            else if (title.Contains(LoginTitle.ToLowerInvariant()))
+            {
+                AppLog.Write("[Web] Đang ở Login → đăng nhập, nhập MSNV rồi PO");
+                result = await LoginAsync(terminalId, shift)
+                         ?? await EnterOperatorAndPoAsync(msnv, po);
+            }
+            else
+            {
+                result = $"Trang hiện tại có tiêu đề \"{title}\" — không phải \"{LoginTitle}\" hay \"{PoEntryTitle}\" nên không tự động.";
             }
 
-            return $"Trang hiện tại có tiêu đề \"{title}\" — không phải \"{LoginTitle}\" hay \"{PoEntryTitle}\" nên không tự động.";
+            AppLog.Write(result is null ? $"[Web] PO {po} | hoàn tất" : $"[Web] PO {po} | LỖI: {result}");
+            return result;
         }
 
         /// <summary>Tiêu đề trang: #lblTitle (các trang sau Login) hoặc .titleCommon (trang Login không có #lblTitle).</summary>
@@ -346,6 +358,7 @@ namespace auto_scan_crack
 
             // Mã máy dạng barcode "TRTB23333": trang đã tự thêm tiền tố "TR" vào keyBuffer khi focus ô,
             // nên chỉ gõ phần sau "TR" (TB23333), tránh thành "TRTRTB23333".
+            AppLog.Write($"[Web] Login: gõ Terminal ID \"{StripTerminalPrefix(terminalId)}\" + Enter");
             await TypeAndEnterAsync(StripTerminalPrefix(terminalId));
             await Task.Delay(3000);
 
@@ -354,6 +367,7 @@ namespace auto_scan_crack
                 return "Trang web chưa xử lý xong Terminal ID.";
 
             // 5) Chọn Shift
+            AppLog.Write($"[Web] Login: chọn Shift {shift}");
             var shiftError = await SelectShiftAsync(shift);
             if (shiftError is not null)
                 return shiftError;
@@ -377,6 +391,7 @@ namespace auto_scan_crack
                 """);
             if (login is not { ValueKind: JsonValueKind.Object } lg)
                 return "Không tìm thấy hoặc không bấm được nút Login (" + LoginButtonSelector + ").";
+            AppLog.Write("[Web] Login: đã có AttendanceDate → nhấn nút Login");
             await ClickAsync(lg.GetProperty("x").GetDouble(), lg.GetProperty("y").GetDouble());
 
             // 8) Chờ tối đa 10s cho trang mới có tiêu đề #lblTitle chứa "Operator entry".
@@ -429,6 +444,7 @@ namespace auto_scan_crack
                 return "Không đưa được con trỏ vào ô MSNV (" + OperatorInputSelector + ").";
 
             // Gõ MSNV rồi nhấn Enter
+            AppLog.Write($"[Web] Operator entry: gõ MSNV \"{msnv}\" + Enter");
             await TypeAndEnterAsync(msnv);
 
             // 10) MSNV hợp lệ thì trang hiện #lblPO → nhập PO
@@ -465,6 +481,7 @@ namespace auto_scan_crack
                 """);
 
             // Gõ PO rồi nhấn Enter
+            AppLog.Write($"[Web] PO entry: gõ PO \"{po}\" + Enter");
             await TypeAndEnterAsync(po);
 
             // Chờ tối đa 15s cho #lblInstructionNo xuất hiện (có số PO) → mới coi là xong phần web
