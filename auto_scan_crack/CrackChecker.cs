@@ -14,14 +14,17 @@ namespace auto_scan_crack
     ///  2. Lấy video .wmv sửa/tạo trong 24h ở ổ camera (Z:\ → E:\ → D:\), gom theo đúng mã PO.
     ///  3. Bỏ qua PO đã OK (isCrack = 0) và file vừa ghi trong 2 phút (camera còn đang quay).
     ///  4. Mỗi PO lấy video DÀI NHẤT; đọc lỗi / thời lượng 0 → không ghi, lần quét sau đọc lại.
-    ///  5. Ngưỡng = perform_second (theo D) × GOODCNT; thiếu dữ liệu → 30 giây.
-    ///     Video ngắn hơn ngưỡng → isCrack = 1, ngược lại 0 (đã 0 thì không lật lại 1).
+    ///  5. Chuẩn = perform_second (theo D) × GOODCNT; thiếu dữ liệu → 30 giây.
+    ///     Video đạt ≥ 80% chuẩn → isCrack = 0, ngắn hơn → 1 (đã 0 thì không lật lại 1).
     /// </summary>
     internal static class CrackChecker
     {
         private static readonly TimeSpan ScanWindow = TimeSpan.FromHours(24);
         private static readonly TimeSpan FileSettleTime = TimeSpan.FromMinutes(2);
         private const double FallbackThresholdSeconds = 30;
+
+        /// <summary>Video chỉ cần đạt tỉ lệ này của thời gian chuẩn là OK (vd chuẩn 100s → quay ≥ 80s là đạt).</summary>
+        private const double PassRatio = 0.8;
         private const string Tag = "[Crack]";
 
         private static int _running;   // 1 = đang có lượt kiểm tra
@@ -163,16 +166,20 @@ namespace auto_scan_crack
 
             bool useFallback = piece.IsDefault || good is null || good <= 0;
             double threshold = useFallback ? FallbackThresholdSeconds : piece.SecondsPerPiece * good!.Value;
-            bool isCrack = longest < threshold;
+            // Chỉ cần đạt 80% thời gian chuẩn là OK
+            double required = threshold * PassRatio;
+            bool isCrack = longest < required;
 
             // Mô tả lưu vào cột Description: thời lượng thực tế so với thời gian chuẩn phải đạt
             var inv = CultureInfo.InvariantCulture;
             string description =
-                $"Thực tế {longest.ToString("0.0", inv)}s / Chuẩn {threshold.ToString("0.0", inv)}s" +
+                $"Thực tế {longest.ToString("0.0", inv)}s ({(longest / threshold).ToString("P0", inv)})" +
+                $" / Chuẩn {threshold.ToString("0.0", inv)}s" +
                 (useFallback
                     ? " (mặc định 30s - thiếu dữ liệu D/GOODCNT)"
                     : $" ({good} × {piece.SecondsPerPiece.ToString("0.####", inv)}s, D={piece.SizeD?.ToString("0.###", inv)})") +
-                $" → {(isCrack ? $"THIẾU {(threshold - longest).ToString("0.0", inv)}s" : "ĐẠT")}";
+                $", cần ≥ {PassRatio.ToString("P0", inv)} = {required.ToString("0.0", inv)}s" +
+                $" → {(isCrack ? $"THIẾU {(required - longest).ToString("0.0", inv)}s" : "ĐẠT")}";
 
             bool ok;
             try
