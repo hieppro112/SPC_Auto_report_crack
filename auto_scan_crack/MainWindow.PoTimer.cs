@@ -257,17 +257,19 @@ namespace auto_scan_crack
             SetStatus($"Đã đủ thời gian cho PO {state.Po} — làm xong thì bấm KẾT THÚC ở góc phải  ({DateTime.Now:HH:mm:ss})");
         }
 
-        /// <summary>Người dùng bấm KẾT THÚC: bỏ đếm giờ PO và mở khóa nút POFinish trên web.</summary>
+        /// <summary>
+        /// Người dùng bấm KẾT THÚC: bỏ đếm giờ PO, hiện lại app, mở khóa và tự bấm nút POFinish trên web.
+        /// </summary>
         private void FinishPo(string po)
         {
             if (_poTimerState?.Po != po) return;   // đã sang PO khác
             _poTimerState = null;
             _poTimer.Stop();
             SavePoTimer(null);
-            UpdatePoFinishLock();
             lblPoTimerCaption.Text = "Thời gian PO";
             lblPoRemaining.Text = $"Đã kết thúc ({po})";
-            SetStatus($"PO {po}: đã bấm KẾT THÚC — nút POFinish trên web đã mở  ({DateTime.Now:HH:mm:ss})");
+            SetStatus($"PO {po}: đã bấm KẾT THÚC — đang mở khóa và bấm POFinish trên web...  ({DateTime.Now:HH:mm:ss})");
+            _ = ClickPoFinishAfterFinishAsync(po);   // gỡ khóa (chờ xong) rồi tự bấm #btnPOFinish
         }
 
         /// <summary>Đóng cửa sổ nhắc của PO cũ (khi bắt đầu PO mới) mà không coi là CHƯA XONG/KẾT THÚC.</summary>

@@ -231,6 +231,7 @@ namespace auto_scan_crack
             AppLog.Write($"===== BẮT ĐẦU PO {po} | {tab.Title} | Terminal \"{terminalId}\" | MSNV \"{msnv}\" =====");
             var poStartedAt = DateTime.Now;
             _busy = true;
+            _lastPoTab = tab;   // nhớ tab đã chạy PO → lúc KẾT THÚC bấm POFinish trên tab này trước
             LockTabs(tab);
             lblCurrentPO.Text = po;
             // Lớp phủ "đang thao tác" trên vùng web: người dùng biết app đang chạy và không bấm thêm vào web
