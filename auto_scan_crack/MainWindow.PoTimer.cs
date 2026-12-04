@@ -145,6 +145,10 @@ namespace auto_scan_crack
             UpdatePoFinishLock();   // chưa đủ giờ → khóa nút POFinish trên web
             _poTimer.Start();
             PoTimerTick();
+
+            // Xong toàn bộ thao tác, đã bắt đầu tính giờ → thu nhỏ app để người dùng làm việc trên WorkSupportSystem
+            WindowState = System.Windows.WindowState.Minimized;
+            AppLog.Write($"PO {po} | đã bắt đầu tính giờ → thu nhỏ app");
         }
 
         // ===== Đổi PO khi PO cũ chưa xong (chưa đủ giờ, hoặc đủ giờ nhưng chưa bấm KẾT THÚC) =====
