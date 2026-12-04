@@ -8,7 +8,7 @@ using auto_scan_crack.Database;
 namespace auto_scan_crack
 {
     /// <summary>
-    /// Đếm giờ cho PO: thời gian = GOODCNT × (giây/sản phẩm) + 10 giây bù.
+    /// Đếm giờ cho PO: thời gian = GOODCNT × (giây/sản phẩm), không cộng thêm.
     /// - GOODCNT = AMNT − BADCNT (MANUFA_F_PD_DT_ASSIST).
     /// - Giây/sản phẩm = perform_second theo kích thước D (tên SP → D → KVH.dbo.CrackTimmerMaster);
     ///   không tra được thì dùng 7 giây.
@@ -18,8 +18,6 @@ namespace auto_scan_crack
     /// </summary>
     public partial class MainWindow
     {
-        /// <summary>Thời gian bù thêm cho mỗi PO (giây).</summary>
-        private const int ExtraSeconds = 10;
 
         /// <summary>Tra GOODCNT không thấy thì thử lại: mỗi 2 giây, tối đa 30 giây.</summary>
         private static readonly TimeSpan GoodCountRetryInterval = TimeSpan.FromSeconds(2);
@@ -31,16 +29,21 @@ namespace auto_scan_crack
 
         /// <param name="SecondsPerPiece">Giây/sản phẩm đã dùng để tính (file cũ không có → 0, coi như 7 giây).</param>
         /// <param name="Basis">Nguồn của giây/sản phẩm, vd "D=10" hoặc "mặc định 7s (...)".</param>
+        /// <param name="ExtraRatio">Tỉ lệ cộng thêm đã dùng (chỉ PO đếm dở từ bản cũ có +15%; bản này luôn 0).</param>
         private sealed record PoTimerState(string Po, int GoodCount, DateTime StartedAt, DateTime EndAt,
                                            double SecondsPerPiece = PoRepository.DefaultSecondsPerPiece,
-                                           string? Basis = null)
+                                           string? Basis = null,
+                                           double ExtraRatio = 0)
         {
             public double Sps => SecondsPerPiece > 0 ? SecondsPerPiece : PoRepository.DefaultSecondsPerPiece;
 
-            /// <summary>Công thức hiển thị, vd "50 × 5.2672s (D=10) + 10s".</summary>
+            /// <summary>Phần cộng thêm hiển thị, vd " + 15%" (không có thì rỗng).</summary>
+            public string ExtraText => ExtraRatio > 0 ? $" + {ExtraRatio.ToString("P0", CultureInfo.InvariantCulture)}" : "";
+
+            /// <summary>Công thức hiển thị, vd "50 × 5.2672s (D=10)".</summary>
             public string Formula =>
                 $"{GoodCount} × {Sps.ToString("0.####", CultureInfo.InvariantCulture)}s" +
-                (Basis is null ? "" : $" ({Basis})") + $" + {ExtraSeconds}s";
+                (Basis is null ? "" : $" ({Basis})") + ExtraText;
         }
 
         private readonly DispatcherTimer _poTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -119,8 +122,9 @@ namespace auto_scan_crack
                          $" | giây/SP = {piece.SecondsPerPiece.ToString("0.####", CultureInfo.InvariantCulture)}" +
                          (piece.IsDefault ? $" | {piece.Basis}" : " | theo CrackTimmerMaster"));
 
+            // Thời gian = GOODCNT × giây/SP (không cộng thêm)
             var state = new PoTimerState(po, good.Value, startedAt,
-                startedAt.AddSeconds(good.Value * piece.SecondsPerPiece + ExtraSeconds),
+                startedAt.AddSeconds(good.Value * piece.SecondsPerPiece),
                 piece.SecondsPerPiece, piece.Basis);
             // PO cũ chưa KẾT THÚC mà bị thay bởi PO này → ghi lại PO cũ bị bỏ ở trạng thái nào
             if (_poTimerState is { } prev)
@@ -141,6 +145,10 @@ namespace auto_scan_crack
             UpdatePoFinishLock();   // chưa đủ giờ → khóa nút POFinish trên web
             _poTimer.Start();
             PoTimerTick();
+
+            // Xong toàn bộ thao tác, đã bắt đầu tính giờ → thu nhỏ app để người dùng làm việc trên WorkSupportSystem
+            WindowState = System.Windows.WindowState.Minimized;
+            AppLog.Write($"PO {po} | đã bắt đầu tính giờ → thu nhỏ app");
         }
 
         // ===== Đổi PO khi PO cũ chưa xong (chưa đủ giờ, hoặc đủ giờ nhưng chưa bấm KẾT THÚC) =====
@@ -196,7 +204,7 @@ namespace auto_scan_crack
             var remaining = state.EndAt - DateTime.Now;
             if (remaining > TimeSpan.Zero)
             {
-                lblPoTimerCaption.Text = $"PO còn lại ({state.GoodCount} × {state.Sps.ToString("0.####", CultureInfo.InvariantCulture)}s + {ExtraSeconds}s)";
+                lblPoTimerCaption.Text = $"PO còn lại ({state.GoodCount} × {state.Sps.ToString("0.####", CultureInfo.InvariantCulture)}s{state.ExtraText})";
                 lblPoRemaining.Text = FormatDuration(remaining);
                 return;
             }
@@ -249,17 +257,19 @@ namespace auto_scan_crack
             SetStatus($"Đã đủ thời gian cho PO {state.Po} — làm xong thì bấm KẾT THÚC ở góc phải  ({DateTime.Now:HH:mm:ss})");
         }
 
-        /// <summary>Người dùng bấm KẾT THÚC: bỏ đếm giờ PO và mở khóa nút POFinish trên web.</summary>
+        /// <summary>
+        /// Người dùng bấm KẾT THÚC: bỏ đếm giờ PO, hiện lại app, mở khóa và tự bấm nút POFinish trên web.
+        /// </summary>
         private void FinishPo(string po)
         {
             if (_poTimerState?.Po != po) return;   // đã sang PO khác
             _poTimerState = null;
             _poTimer.Stop();
             SavePoTimer(null);
-            UpdatePoFinishLock();
             lblPoTimerCaption.Text = "Thời gian PO";
             lblPoRemaining.Text = $"Đã kết thúc ({po})";
-            SetStatus($"PO {po}: đã bấm KẾT THÚC — nút POFinish trên web đã mở  ({DateTime.Now:HH:mm:ss})");
+            SetStatus($"PO {po}: đã bấm KẾT THÚC — đang mở khóa và bấm POFinish trên web...  ({DateTime.Now:HH:mm:ss})");
+            _ = ClickPoFinishAfterFinishAsync(po);   // gỡ khóa (chờ xong) rồi tự bấm #btnPOFinish
         }
 
         /// <summary>Đóng cửa sổ nhắc của PO cũ (khi bắt đầu PO mới) mà không coi là CHƯA XONG/KẾT THÚC.</summary>

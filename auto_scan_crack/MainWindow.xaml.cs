@@ -166,7 +166,7 @@ namespace auto_scan_crack
             if (ScanClassifier.Classify(po) != ScanKind.Po) return;
 
             // Mỗi lần quét PO: kiểm tra thời lượng video các PO trong 24h → CheckCrackPr (luồng nền)
-            CrackChecker.RunInBackground($"quét PO {po}");
+            CrackChecker.RunInBackground($"quét PO {po}", txtMsnv.Text.Trim());
             RestartCrackIdleTimer();   // đếm lại 5 phút
 
             // PO cũ còn đang đếm giờ (chưa đủ giờ / chưa bấm KẾT THÚC) mà nhân viên đưa PO khác vào → log chi tiết
@@ -191,6 +191,13 @@ namespace auto_scan_crack
             if (_busy)
             {
                 ShowError("ĐANG CHẠY PO KHÁC", $"PO {lblCurrentPO.Text} đang chạy. Vui lòng đợi xong rồi mới quét PO {po}.");
+                return;
+            }
+
+            // Chế độ CHẠY LẠI ĐƠN: không thao tác web, chỉ nhập PO vào WorkSupportSystem và tính giờ lại
+            if (IsRerunMode)
+            {
+                await RunRerunPoAsync(po, earlyOldPo);
                 return;
             }
 
@@ -224,6 +231,8 @@ namespace auto_scan_crack
             AppLog.Write($"===== BẮT ĐẦU PO {po} | {tab.Title} | Terminal \"{terminalId}\" | MSNV \"{msnv}\" =====");
             var poStartedAt = DateTime.Now;
             _busy = true;
+            _lastPoTab = tab;   // nhớ tab đã chạy PO → lúc KẾT THÚC bấm POFinish trên tab này trước
+            CrackChecker.RememberEmployee(po, msnv);   // ghi IdEmployee đúng người chạy PO
             LockTabs(tab);
             lblCurrentPO.Text = po;
             // Lớp phủ "đang thao tác" trên vùng web: người dùng biết app đang chạy và không bấm thêm vào web
@@ -267,6 +276,63 @@ namespace auto_scan_crack
             }
         }
 
+        // ===== Chế độ CHẠY LẠI ĐƠN =====
+
+        /// <summary>Chạy lại đơn: chờ ít hơn trước khi nhập PO vào WorkSupportSystem (không phải chờ web xử lý).</summary>
+        private const int RerunWorkSupportDelaySeconds = 3;
+
+        private bool IsRerunMode => btnRerunMode.IsChecked == true;
+
+        private void BtnRerunMode_Click(object sender, RoutedEventArgs e)
+        {
+            if (_busy)
+            {
+                // Đang chạy PO → không cho đổi chế độ giữa chừng
+                btnRerunMode.IsChecked = !btnRerunMode.IsChecked;
+                SetStatus($"Đang chạy PO {lblCurrentPO.Text}, chờ xong rồi mới đổi chế độ Chạy lại đơn.");
+                txtPO.Focus();
+                return;
+            }
+
+            btnRerunMode.Content = IsRerunMode ? "↻ Chạy lại đơn: BẬT" : "↻ Chạy lại đơn: TẮT";
+            AppLog.Write($"Chế độ CHẠY LẠI ĐƠN: {(IsRerunMode ? "BẬT" : "TẮT")} (user Windows {Environment.UserName})");
+            SetStatus(IsRerunMode
+                ? "Đã BẬT Chạy lại đơn: quét PO chỉ nhập vào WorkSupportSystem và tính giờ lại, không thao tác trên web."
+                : "Đã TẮT Chạy lại đơn: quét PO chạy đầy đủ (web → WorkSupportSystem → tính giờ).");
+            txtPO.Focus();
+        }
+
+        /// <summary>
+        /// Chạy lại đơn: bỏ qua toàn bộ thao tác web (Terminal ID, Shift, Login, MSNV, PO trên web),
+        /// chỉ nhập PO vào WorkSupportSystem rồi lấy GOODCNT và tính giờ lại như bình thường.
+        /// </summary>
+        private async Task RunRerunPoAsync(string po, string? earlyOldPo)
+        {
+            AppLog.Write($"===== CHẠY LẠI ĐƠN {po} (không thao tác web) | MSNV \"{txtMsnv.Text.Trim()}\" =====");
+            var startedAt = DateTime.Now;
+            _busy = true;
+            lblCurrentPO.Text = po;
+            CrackChecker.RememberEmployee(po, txtMsnv.Text.Trim());   // ghi IdEmployee đúng người chạy PO
+            ShowInfo("CHẠY LẠI ĐƠN", $"PO: {po}\nKhông thao tác web — chỉ nhập PO vào WorkSupportSystem và tính giờ lại.", 2);
+            SetStatus($"[Chạy lại đơn] PO: {po} — bỏ qua web, chuẩn bị nhập PO vào WorkSupportSystem...");
+            try
+            {
+                await SendPoToWorkSupportAsync(po, RerunWorkSupportDelaySeconds);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write($"LỖI CHẠY LẠI ĐƠN (chi tiết) | PO {po} | {ex}");
+                ShowError("LỖI CHẠY LẠI ĐƠN", $"PO: {po}\n{ex.Message}");
+            }
+            finally
+            {
+                _busy = false;
+                if (earlyOldPo is not null && earlyOldPo != po && _poTimerState?.Po == earlyOldPo)
+                    AppLog.Write($"{EarlySwitchTag} PO mới {po} KHÔNG bắt đầu đếm giờ được → PO cũ {earlyOldPo} vẫn tiếp tục đếm (đủ giờ lúc {_poTimerState.EndAt:HH:mm:ss})");
+                AppLog.Write($"===== KẾT THÚC CHẠY LẠI ĐƠN {po} | {(DateTime.Now - startedAt).TotalSeconds:0.0}s =====");
+            }
+        }
+
         // ===== Tự kiểm tra video khi không quét PO =====
 
         /// <summary>Không quét PO trong khoảng này → tự chạy kiểm tra video (lặp lại mỗi 5 phút cho đến khi có PO mới).</summary>
@@ -277,7 +343,7 @@ namespace auto_scan_crack
         private void InitCrackIdleTimer()
         {
             _crackIdleTimer.Tick += (_, _) =>
-                CrackChecker.RunInBackground($"tự động – {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
+                CrackChecker.RunInBackground($"tự động – {CrackIdleInterval.TotalMinutes:0} phút không quét PO", txtMsnv.Text.Trim());
             _crackIdleTimer.Start();
             AppLog.Write($"[Crack] Tự kiểm tra video sau mỗi {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
         }
@@ -297,7 +363,7 @@ namespace auto_scan_crack
         /// Web xong → nhập PO vào WorkSupportSystem: đang mở thì chờ 10s, đưa cửa sổ lên trước, gõ PO + Enter;
         /// chưa mở thì hiện cảnh báo yêu cầu người dùng mở.
         /// </summary>
-        private async Task SendPoToWorkSupportAsync(string po)
+        private async Task SendPoToWorkSupportAsync(string po, int delaySeconds = WorkSupportDelaySeconds)
         {
             if (WorkSupportApp.FindRunning() is null)
             {
@@ -306,8 +372,8 @@ namespace auto_scan_crack
                 return;
             }
 
-            AppLog.Write($"PO {po} | WorkSupportSystem đang chạy — chờ {WorkSupportDelaySeconds}s rồi nhập PO");
-            for (int s = WorkSupportDelaySeconds; s > 0; s--)
+            AppLog.Write($"PO {po} | WorkSupportSystem đang chạy — chờ {delaySeconds}s rồi nhập PO");
+            for (int s = delaySeconds; s > 0; s--)
             {
                 // đếm ngược từng giây chỉ hiện trên màn hình, không ghi log (tránh 10 dòng lặp)
                 SetStatus($"PO: {po} | Sẽ nhập PO vào WorkSupportSystem sau {s} giây...", log: false);
