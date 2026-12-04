@@ -37,6 +37,36 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- Công tắc chế độ: tắt = nền mờ, bật = nền cam nổi bật -->
+        <Style x:Key="ModeToggle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="#33FFFFFF"/>
+            <Setter Property="Padding" Value="14,6"/>
+            <Setter Property="Margin" Value="6,0,0,0"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="4"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#55FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#F57C00"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -114,6 +144,9 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="7" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ToggleButton x:Name="btnRerunMode" Content="↻ Chạy lại đơn: TẮT" Style="{StaticResource ModeToggle}"
+                                  Click="BtnRerunMode_Click"
+                                  ToolTip="Bật: quét PO chỉ nhập vào WorkSupportSystem và tính giờ lại, KHÔNG thao tác trên web."/>
                     <Button Content="◀ Quay lại" Style="{StaticResource ToolButton}" Click="BtnBack_Click"/>
                     <Button Content="⟳ Tải lại (F5)" Style="{StaticResource ToolButton}" Click="BtnReload_Click"/>
                     <Button Content="⌂ Trang đăng nhập" Style="{StaticResource ToolButton}" Click="BtnHome_Click"/>
