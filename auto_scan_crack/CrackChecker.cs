@@ -43,23 +43,83 @@ namespace auto_scan_crack
               AND DateCreated >= DATEADD(HOUR, -48, GETDATE());
             """;
 
-        // Trùng máy + PO → cập nhật; đã OK (0) thì không lật lại 1 và giữ nguyên Description của lần OK
+        // Trùng máy + PO → cập nhật; đã OK (0) thì không lật lại 1 và giữ nguyên Description / IdEmployee của lần OK
         private const string UpsertSql = """
             SET XACT_ABORT ON;
             BEGIN TRAN;
             UPDATE KVH.dbo.CheckCrackPr WITH (UPDLOCK, HOLDLOCK)
             SET isCrack     = CASE WHEN isCrack = 0 THEN 0 ELSE @isCrack END,
                 Description = CASE WHEN isCrack = 0 THEN Description ELSE @description END,
+                IdEmployee  = CASE WHEN isCrack = 0 THEN IdEmployee ELSE @idEmployee END,
                 DateCreated = GETDATE()
             WHERE CodeMachine = @machine AND Po = @po;
             IF @@ROWCOUNT = 0
-                INSERT INTO KVH.dbo.CheckCrackPr (CodeMachine, Po, isCrack, Description)
-                VALUES (@machine, @po, @isCrack, @description);
+                INSERT INTO KVH.dbo.CheckCrackPr (CodeMachine, Po, isCrack, Description, IdEmployee)
+                VALUES (@machine, @po, @isCrack, @description, @idEmployee);
             COMMIT;
             """;
 
-        /// <summary>Chạy 1 lượt kiểm tra ở luồng nền (không chặn giao diện). Lượt trước chưa xong thì bỏ qua.</summary>
-        public static void RunInBackground(string reason)
+        // ===== MSNV đã chạy từng PO (để ghi IdEmployee đúng người, kể cả khi kiểm tra lại PO cũ) =====
+
+        private static readonly string PoEmployeeFile = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "auto_scan_crack", "po_msnv.json");
+        private static readonly object EmployeeGate = new();
+        private static Dictionary<string, PoEmployee>? _poEmployees;
+
+        private sealed record PoEmployee(string Msnv, DateTime At);
+
+        /// <summary>Ghi nhớ MSNV đã chạy PO (lưu ra file, giữ 3 ngày).</summary>
+        public static void RememberEmployee(string po, string? msnv)
+        {
+            if (string.IsNullOrWhiteSpace(msnv)) return;
+            lock (EmployeeGate)
+            {
+                var map = LoadEmployees();
+                map[po] = new PoEmployee(msnv.Trim(), DateTime.Now);
+                foreach (var old in map.Where(kv => DateTime.Now - kv.Value.At > TimeSpan.FromDays(3)).Select(kv => kv.Key).ToList())
+                    map.Remove(old);
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(PoEmployeeFile)!);
+                    File.WriteAllText(PoEmployeeFile, System.Text.Json.JsonSerializer.Serialize(map));
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Write($"{Tag} Không lưu được MSNV theo PO: {ex.Message}");
+                }
+            }
+        }
+
+        private static string? GetEmployee(string po)
+        {
+            lock (EmployeeGate)
+                return LoadEmployees().TryGetValue(po, out var e) ? e.Msnv : null;
+        }
+
+        private static Dictionary<string, PoEmployee> LoadEmployees()
+        {
+            if (_poEmployees is not null) return _poEmployees;
+            try
+            {
+                if (File.Exists(PoEmployeeFile))
+                    _poEmployees = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, PoEmployee>>(File.ReadAllText(PoEmployeeFile));
+            }
+            catch
+            {
+                // file hỏng → bắt đầu lại
+            }
+            _poEmployees ??= new Dictionary<string, PoEmployee>(StringComparer.OrdinalIgnoreCase);
+            if (_poEmployees.Comparer != StringComparer.OrdinalIgnoreCase)
+                _poEmployees = new Dictionary<string, PoEmployee>(_poEmployees, StringComparer.OrdinalIgnoreCase);
+            return _poEmployees;
+        }
+
+        /// <summary>
+        /// Chạy 1 lượt kiểm tra ở luồng nền (không chặn giao diện). Lượt trước chưa xong thì bỏ qua.
+        /// <paramref name="currentMsnv"/>: MSNV đang dùng — chỉ dùng cho PO chưa ghi nhớ được người chạy.
+        /// </summary>
+        public static void RunInBackground(string reason, string? currentMsnv = null)
         {
             if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
             {
@@ -71,7 +131,7 @@ namespace auto_scan_crack
             {
                 try
                 {
-                    await RunAsync(reason);
+                    await RunAsync(reason, currentMsnv);
                 }
                 catch (Exception ex)
                 {
@@ -84,7 +144,7 @@ namespace auto_scan_crack
             });
         }
 
-        private static async Task RunAsync(string reason)
+        private static async Task RunAsync(string reason, string? currentMsnv)
         {
             var started = DateTime.Now;
             var pcName = Dns.GetHostName().ToUpperInvariant();
@@ -122,13 +182,13 @@ namespace auto_scan_crack
                          $" | cần kiểm tra: {(pending.Count == 0 ? "(không)" : string.Join(", ", pending.Select(g => g.Key)))}");
 
             foreach (var g in pending)
-                await CheckPoAsync(conn, machine, g.Key, g.ToList(), now);
+                await CheckPoAsync(conn, machine, g.Key, g.ToList(), now, currentMsnv);
 
             AppLog.Write($"{Tag} Kiểm tra xong | {(DateTime.Now - started).TotalSeconds:0.0}s");
         }
 
         /// <summary>Đọc các video của 1 PO, lấy thời lượng dài nhất, so với ngưỡng rồi ghi CheckCrackPr.</summary>
-        private static async Task CheckPoAsync(SqlConnection conn, string machine, string po, List<FileInfo> files, DateTime now)
+        private static async Task CheckPoAsync(SqlConnection conn, string machine, string po, List<FileInfo> files, DateTime now, string? currentMsnv)
         {
             double longest = -1;
             foreach (var f in files)
@@ -181,6 +241,11 @@ namespace auto_scan_crack
                 $", cần ≥ {PassRatio.ToString("P0", inv)} = {required.ToString("0.0", inv)}s" +
                 $" → {(isCrack ? $"THIẾU {(required - longest).ToString("0.0", inv)}s" : "ĐẠT")}";
 
+            // MSNV: người đã chạy PO (ghi nhớ lúc chạy); không có thì dùng MSNV đang dùng trên app
+            var runMsnv = GetEmployee(po);
+            bool employeeFromRun = runMsnv is not null;
+            string? idEmployee = runMsnv ?? (string.IsNullOrWhiteSpace(currentMsnv) ? null : currentMsnv.Trim());
+
             bool ok;
             try
             {
@@ -189,6 +254,7 @@ namespace auto_scan_crack
                 cmd.Parameters.Add("@po", SqlDbType.VarChar, 100).Value = po;
                 cmd.Parameters.Add("@isCrack", SqlDbType.Bit).Value = isCrack;
                 cmd.Parameters.Add("@description", SqlDbType.NVarChar, 500).Value = description;
+                cmd.Parameters.Add("@idEmployee", SqlDbType.NVarChar, 20).Value = (object?)idEmployee ?? DBNull.Value;
                 await cmd.ExecuteNonQueryAsync();
                 ok = true;
             }
@@ -205,6 +271,7 @@ namespace auto_scan_crack
                          $" | ngưỡng {threshold:0.0}s" + (useFallback ? " (MẶC ĐỊNH - thiếu dữ liệu)" : "") +
                          $" | video dài nhất {longest:0.0}s → isCrack = {(isCrack ? 1 : 0)}" +
                          $" | Description \"{description}\"" +
+                         $" | IdEmployee {idEmployee ?? "(trống)"}{(employeeFromRun ? "" : " (MSNV hiện tại)")}" +
                          (ok ? " | đã ghi" : " | GHI LỖI"));
         }
 

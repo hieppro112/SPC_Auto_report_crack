@@ -166,7 +166,7 @@ namespace auto_scan_crack
             if (ScanClassifier.Classify(po) != ScanKind.Po) return;
 
             // Mỗi lần quét PO: kiểm tra thời lượng video các PO trong 24h → CheckCrackPr (luồng nền)
-            CrackChecker.RunInBackground($"quét PO {po}");
+            CrackChecker.RunInBackground($"quét PO {po}", txtMsnv.Text.Trim());
             RestartCrackIdleTimer();   // đếm lại 5 phút
 
             // PO cũ còn đang đếm giờ (chưa đủ giờ / chưa bấm KẾT THÚC) mà nhân viên đưa PO khác vào → log chi tiết
@@ -232,6 +232,7 @@ namespace auto_scan_crack
             var poStartedAt = DateTime.Now;
             _busy = true;
             _lastPoTab = tab;   // nhớ tab đã chạy PO → lúc KẾT THÚC bấm POFinish trên tab này trước
+            CrackChecker.RememberEmployee(po, msnv);   // ghi IdEmployee đúng người chạy PO
             LockTabs(tab);
             lblCurrentPO.Text = po;
             // Lớp phủ "đang thao tác" trên vùng web: người dùng biết app đang chạy và không bấm thêm vào web
@@ -311,6 +312,7 @@ namespace auto_scan_crack
             var startedAt = DateTime.Now;
             _busy = true;
             lblCurrentPO.Text = po;
+            CrackChecker.RememberEmployee(po, txtMsnv.Text.Trim());   // ghi IdEmployee đúng người chạy PO
             ShowInfo("CHẠY LẠI ĐƠN", $"PO: {po}\nKhông thao tác web — chỉ nhập PO vào WorkSupportSystem và tính giờ lại.", 2);
             SetStatus($"[Chạy lại đơn] PO: {po} — bỏ qua web, chuẩn bị nhập PO vào WorkSupportSystem...");
             try
@@ -341,7 +343,7 @@ namespace auto_scan_crack
         private void InitCrackIdleTimer()
         {
             _crackIdleTimer.Tick += (_, _) =>
-                CrackChecker.RunInBackground($"tự động – {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
+                CrackChecker.RunInBackground($"tự động – {CrackIdleInterval.TotalMinutes:0} phút không quét PO", txtMsnv.Text.Trim());
             _crackIdleTimer.Start();
             AppLog.Write($"[Crack] Tự kiểm tra video sau mỗi {CrackIdleInterval.TotalMinutes:0} phút không quét PO");
         }
