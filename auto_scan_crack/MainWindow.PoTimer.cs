@@ -8,7 +8,7 @@ using auto_scan_crack.Database;
 namespace auto_scan_crack
 {
     /// <summary>
-    /// Đếm giờ cho PO: thời gian = GOODCNT × (giây/sản phẩm) × 115% (+15% thời gian chờ) + 10 giây bù.
+    /// Đếm giờ cho PO: thời gian = GOODCNT × (giây/sản phẩm), không cộng thêm.
     /// - GOODCNT = AMNT − BADCNT (MANUFA_F_PD_DT_ASSIST).
     /// - Giây/sản phẩm = perform_second theo kích thước D (tên SP → D → KVH.dbo.CrackTimmerMaster);
     ///   không tra được thì dùng 7 giây.
@@ -18,11 +18,6 @@ namespace auto_scan_crack
     /// </summary>
     public partial class MainWindow
     {
-        /// <summary>Thời gian bù thêm cho mỗi PO (giây).</summary>
-        private const int ExtraSeconds = 10;
-
-        /// <summary>Cộng thêm thời gian chờ cho mỗi PO: 15% của (GOODCNT × giây/sản phẩm).</summary>
-        private const double WaitExtraRatio = 0.15;
 
         /// <summary>Tra GOODCNT không thấy thì thử lại: mỗi 2 giây, tối đa 30 giây.</summary>
         private static readonly TimeSpan GoodCountRetryInterval = TimeSpan.FromSeconds(2);
@@ -34,7 +29,7 @@ namespace auto_scan_crack
 
         /// <param name="SecondsPerPiece">Giây/sản phẩm đã dùng để tính (file cũ không có → 0, coi như 7 giây).</param>
         /// <param name="Basis">Nguồn của giây/sản phẩm, vd "D=10" hoặc "mặc định 7s (...)".</param>
-        /// <param name="ExtraRatio">Tỉ lệ thời gian chờ cộng thêm đã dùng (file cũ không có → 0).</param>
+        /// <param name="ExtraRatio">Tỉ lệ cộng thêm đã dùng (chỉ PO đếm dở từ bản cũ có +15%; bản này luôn 0).</param>
         private sealed record PoTimerState(string Po, int GoodCount, DateTime StartedAt, DateTime EndAt,
                                            double SecondsPerPiece = PoRepository.DefaultSecondsPerPiece,
                                            string? Basis = null,
@@ -45,10 +40,10 @@ namespace auto_scan_crack
             /// <summary>Phần cộng thêm hiển thị, vd " + 15%" (không có thì rỗng).</summary>
             public string ExtraText => ExtraRatio > 0 ? $" + {ExtraRatio.ToString("P0", CultureInfo.InvariantCulture)}" : "";
 
-            /// <summary>Công thức hiển thị, vd "50 × 5.2672s (D=10) + 15% + 10s".</summary>
+            /// <summary>Công thức hiển thị, vd "50 × 5.2672s (D=10)".</summary>
             public string Formula =>
                 $"{GoodCount} × {Sps.ToString("0.####", CultureInfo.InvariantCulture)}s" +
-                (Basis is null ? "" : $" ({Basis})") + ExtraText + $" + {ExtraSeconds}s";
+                (Basis is null ? "" : $" ({Basis})") + ExtraText;
         }
 
         private readonly DispatcherTimer _poTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -127,10 +122,10 @@ namespace auto_scan_crack
                          $" | giây/SP = {piece.SecondsPerPiece.ToString("0.####", CultureInfo.InvariantCulture)}" +
                          (piece.IsDefault ? $" | {piece.Basis}" : " | theo CrackTimmerMaster"));
 
-            // Thời gian = GOODCNT × giây/SP × (1 + 15%) + 10s
+            // Thời gian = GOODCNT × giây/SP (không cộng thêm)
             var state = new PoTimerState(po, good.Value, startedAt,
-                startedAt.AddSeconds(good.Value * piece.SecondsPerPiece * (1 + WaitExtraRatio) + ExtraSeconds),
-                piece.SecondsPerPiece, piece.Basis, WaitExtraRatio);
+                startedAt.AddSeconds(good.Value * piece.SecondsPerPiece),
+                piece.SecondsPerPiece, piece.Basis);
             // PO cũ chưa KẾT THÚC mà bị thay bởi PO này → ghi lại PO cũ bị bỏ ở trạng thái nào
             if (_poTimerState is { } prev)
             {
@@ -205,7 +200,7 @@ namespace auto_scan_crack
             var remaining = state.EndAt - DateTime.Now;
             if (remaining > TimeSpan.Zero)
             {
-                lblPoTimerCaption.Text = $"PO còn lại ({state.GoodCount} × {state.Sps.ToString("0.####", CultureInfo.InvariantCulture)}s{state.ExtraText} + {ExtraSeconds}s)";
+                lblPoTimerCaption.Text = $"PO còn lại ({state.GoodCount} × {state.Sps.ToString("0.####", CultureInfo.InvariantCulture)}s{state.ExtraText})";
                 lblPoRemaining.Text = FormatDuration(remaining);
                 return;
             }
