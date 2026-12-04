@@ -148,6 +148,12 @@ namespace auto_scan_crack
         public const string PoFinishButtonSelector = "#btnPOFinish";
 
         /// <summary>
+        /// Nút app TỰ BẤM (chuột thật) sau khi người dùng bấm KẾT THÚC = chính nút POFinish.
+        /// (Đã test bấm được bằng #btnOther; muốn test lại an toàn thì tạm đổi giá trị thành "#btnOther".)
+        /// </summary>
+        public const string AutoClickButtonSelector = PoFinishButtonSelector;
+
+        /// <summary>
         /// Script khóa nút POFinish khi PO chưa đủ thời gian.
         /// - Chỉ khóa nếu trang đang hiện đúng số PO đang đếm giờ (trang của PO khác vẫn bấm bình thường).
         /// - Chặn click / chạm / Enter vào nút ngay từ pha capture nên sự kiện của trang (postback) không chạy.
@@ -954,6 +960,31 @@ namespace auto_scan_crack
             foreach (var type in new[] { "mousePressed", "mouseReleased" })
                 await _core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
                     JsonSerializer.Serialize(new { type, x, y, button = "left", clickCount = 1 }));
+        }
+
+        /// <summary>
+        /// Bấm nút AutoClickButtonSelector (#btnPOFinish) bằng CHUỘT THẬT
+        /// (Input.dispatchMouseEvent) — trang không nhận b.click() của JS.
+        /// Trả về null nếu đã bấm, ngược lại trả về lý do.
+        /// </summary>
+        public async Task<string?> ClickPoFinishAsync()
+        {
+            var pos = await EvalAsync($$"""
+                (() => {
+                  const el = document.querySelector({{Js(AutoClickButtonSelector)}});
+                  if (!el || el.disabled) return null;
+                  el.scrollIntoView({ block: 'center' });
+                  const r = el.getBoundingClientRect();
+                  if (!r.width || !r.height) return null;
+                  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                })()
+                """);
+            if (pos is not { ValueKind: JsonValueKind.Object } p)
+                return "Không thấy nút " + AutoClickButtonSelector + " (hoặc nút đang bị disabled / ẩn).";
+
+            AppLog.Write($"[Web] Bấm chuột thật vào {AutoClickButtonSelector} tại ({p.GetProperty("x").GetDouble():0},{p.GetProperty("y").GetDouble():0})");
+            await ClickAsync(p.GetProperty("x").GetDouble(), p.GetProperty("y").GetDouble());
+            return null;
         }
 
         /// <summary>Chạy JS và trả về kết quả dạng JSON (null nếu lỗi, ví dụ đang chuyển trang).</summary>

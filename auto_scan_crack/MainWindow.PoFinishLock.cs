@@ -74,7 +74,7 @@ namespace auto_scan_crack
 
             var checkScript = $$"""
                 (() => {
-                  const b = document.querySelector({{System.Text.Json.JsonSerializer.Serialize(WebAutomation.PoFinishButtonSelector)}});
+                  const b = document.querySelector({{System.Text.Json.JsonSerializer.Serialize(WebAutomation.AutoClickButtonSelector)}});
                   if (!b || b.disabled) return 'none';
                   const r = b.getBoundingClientRect();
                   if (!r.width || !r.height) return 'none';
@@ -97,35 +97,31 @@ namespace auto_scan_crack
 
             if (target is null)
             {
-                AppLog.Write($"PO {po} | KẾT THÚC: không tìm thấy nút {WebAutomation.PoFinishButtonSelector} trên tab nào → người dùng tự bấm");
+                AppLog.Write($"PO {po} | KẾT THÚC: không tìm thấy nút {WebAutomation.AutoClickButtonSelector} trên tab nào → người dùng tự bấm");
                 ShowError("KHÔNG TÌM THẤY NÚT POFINISH",
                     $"PO {po} đã KẾT THÚC và nút POFinish đã mở khóa,\nnhưng không thấy nút POFinish trên trang web.\nVui lòng tự bấm POFinish.", txtPO);
                 return;
             }
 
-            // 4) Chuyển sang tab đó và bấm nút
+            // 4) Chuyển sang tab đó, chờ hiện lên rồi bấm nút bằng CHUỘT THẬT
+            //    (trang không phản hồi b.click() của JS — giống nút Login / ô nhập đang phải bấm chuột thật)
             tabBrowsers.SelectedItem = target.Item;
             target.View.Focus();
+            await Task.Delay(500);   // chờ tab hiện + app hết thu nhỏ để tọa độ bấm đúng
             try
             {
-                var clicked = await target.View.CoreWebView2.ExecuteScriptAsync($$"""
-                    (() => {
-                      const b = document.querySelector({{System.Text.Json.JsonSerializer.Serialize(WebAutomation.PoFinishButtonSelector)}});
-                      if (!b) return false;
-                      b.scrollIntoView({ block: 'center' });
-                      b.click();
-                      return true;
-                    })()
-                    """);
-                if (clicked == "true")
+                string? error = target.Automation is { } automation
+                    ? await automation.ClickPoFinishAsync()
+                    : "Tab chưa sẵn sàng (trình duyệt chưa khởi tạo xong).";
+                if (error is null)
                 {
-                    AppLog.Write($"PO {po} | KẾT THÚC → đã tự bấm {WebAutomation.PoFinishButtonSelector} trên {target.Title}");
+                    AppLog.Write($"PO {po} | KẾT THÚC → đã tự bấm {WebAutomation.AutoClickButtonSelector} (chuột thật) trên {target.Title}");
                     SetStatus($"PO {po}: đã KẾT THÚC và tự bấm POFinish trên {target.Title}  ({DateTime.Now:HH:mm:ss})");
                 }
                 else
                 {
-                    AppLog.Write($"PO {po} | KẾT THÚC: nút POFinish biến mất trước khi bấm trên {target.Title}");
-                    ShowError("KHÔNG BẤM ĐƯỢC POFINISH", $"PO {po}: vui lòng tự bấm POFinish trên {target.Title}.", txtPO);
+                    AppLog.Write($"PO {po} | KẾT THÚC: không bấm được POFinish trên {target.Title}: {error}");
+                    ShowError("KHÔNG BẤM ĐƯỢC POFINISH", $"PO {po}: vui lòng tự bấm POFinish trên {target.Title}.\n{error}", txtPO);
                 }
             }
             catch (Exception ex)
