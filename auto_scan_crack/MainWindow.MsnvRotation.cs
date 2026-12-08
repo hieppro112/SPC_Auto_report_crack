@@ -11,7 +11,8 @@ namespace auto_scan_crack
     /// Hết 2 tiếng → thông báo toàn màn hình, không cho quét PO cho đến khi quét MSNV KHÁC MSNV hiện tại.
     /// Vd: 8h quét 112 → 10h phải quét người khác (113) → 12h quét lại 112 được.
     /// - Quét lại đúng MSNV đang dùng trước khi hết giờ: vẫn nhận nhưng KHÔNG tính lại 2 tiếng (tránh lách luật).
-    /// - Quét MSNV khác bất cứ lúc nào: đổi người và bắt đầu tính 2 tiếng mới.
+    /// - Quét MSNV khác khi CHƯA đủ 2 tiếng: chặn, báo còn bao lâu mới được đổi.
+    /// - Đã đủ 2 tiếng (đã báo đổi): chỉ nhận MSNV khác → đổi người và bắt đầu tính 2 tiếng mới.
     /// Giờ quét được lưu ra file để tắt/mở lại app vẫn tính tiếp.
     /// </summary>
     public partial class MainWindow
@@ -85,6 +86,18 @@ namespace auto_scan_crack
                 // Cùng người, chưa hết giờ → giữ nguyên giờ bắt đầu
                 SetStatus($"MSNV {code} vẫn đang dùng — còn {FormatDuration(current.ScannedAt + MsnvValidity - DateTime.Now)} đến lượt đổi người.");
                 txtPO.Focus();
+                return;
+            }
+
+            // MSNV KHÁC nhưng người hiện tại chưa làm đủ 2 tiếng → KHÔNG cho đổi (chỉ được đổi khi đã báo đến giờ)
+            if (current is not null && !IsMsnvExpired)
+            {
+                var left = current.ScannedAt + MsnvValidity - DateTime.Now;
+                AppLog.Write($"CHẶN đổi MSNV: quét {code} khi MSNV {current.Msnv} mới làm {FormatDuration(DateTime.Now - current.ScannedAt)}" +
+                             $" (còn {FormatDuration(left)}, được đổi lúc {current.ScannedAt + MsnvValidity:HH:mm})");
+                ShowError("CHƯA ĐẾN GIỜ ĐỔI NHÂN VIÊN",
+                    $"MSNV {current.Msnv} đang làm từ {current.ScannedAt:HH:mm}, còn {FormatDuration(left)} nữa mới đủ {MsnvValidity.TotalHours:0} tiếng.\n" +
+                    $"Chỉ được đổi sang MSNV khác (vd {code}) sau {current.ScannedAt + MsnvValidity:HH:mm}.", txtPO);
                 return;
             }
 
