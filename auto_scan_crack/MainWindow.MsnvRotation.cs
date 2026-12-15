@@ -11,8 +11,9 @@ namespace auto_scan_crack
     /// Hết 2 tiếng → thông báo toàn màn hình, không cho quét PO cho đến khi quét MSNV KHÁC MSNV hiện tại.
     /// Vd: 8h quét 112 → 10h phải quét người khác (113) → 12h quét lại 112 được.
     /// - Quét lại đúng MSNV đang dùng trước khi hết giờ: vẫn nhận nhưng KHÔNG tính lại 2 tiếng (tránh lách luật).
-    /// - Quét MSNV khác khi CHƯA đủ 2 tiếng: chặn, báo còn bao lâu mới được đổi.
-    /// - Đã đủ 2 tiếng (đã báo đổi): chỉ nhận MSNV khác → đổi người và bắt đầu tính 2 tiếng mới.
+    /// - Quét MSNV khác: đổi người lúc nào cũng được, NHƯNG người vào phải đã nghỉ đủ 2 tiếng
+    ///   (kể từ lúc bị đổi ra) hoặc chưa làm lần nào; chưa nghỉ đủ → chặn, báo giờ được làm lại.
+    /// - Người đang làm bị đổi ra → bắt đầu tính giờ nghỉ (lưu msnv_rest.json).
     /// Giờ quét được lưu ra file để tắt/mở lại app vẫn tính tiếp.
     /// </summary>
     public partial class MainWindow
@@ -89,16 +90,28 @@ namespace auto_scan_crack
                 return;
             }
 
-            // MSNV KHÁC nhưng người hiện tại chưa làm đủ 2 tiếng → KHÔNG cho đổi (chỉ được đổi khi đã báo đến giờ)
-            if (current is not null && !IsMsnvExpired)
+            // MSNV KHÁC: đổi người lúc nào cũng được, nhưng người vào phải đã NGHỈ đủ 2 tiếng (hoặc chưa làm lần nào)
+            var now = DateTime.Now;
+            if (GetMsnvLastEnded(code) is { } endedAt && now - endedAt < MsnvRestRequired)
             {
-                var left = current.ScannedAt + MsnvValidity - DateTime.Now;
-                AppLog.Write($"CHẶN đổi MSNV: quét {code} khi MSNV {current.Msnv} mới làm {FormatDuration(DateTime.Now - current.ScannedAt)}" +
-                             $" (còn {FormatDuration(left)}, được đổi lúc {current.ScannedAt + MsnvValidity:HH:mm})");
-                ShowError("CHƯA ĐẾN GIỜ ĐỔI NHÂN VIÊN",
-                    $"MSNV {current.Msnv} đang làm từ {current.ScannedAt:HH:mm}, còn {FormatDuration(left)} nữa mới đủ {MsnvValidity.TotalHours:0} tiếng.\n" +
-                    $"Chỉ được đổi sang MSNV khác (vd {code}) sau {current.ScannedAt + MsnvValidity:HH:mm}.", txtPO);
+                var rested = now - endedAt;
+                var canWorkAt = endedAt + MsnvRestRequired;
+                AppLog.Write($"CHẶN MSNV {code}: mới nghỉ {FormatDuration(rested)} (nghỉ từ {endedAt:HH:mm}), " +
+                             $"cần nghỉ đủ {MsnvRestRequired.TotalHours:0} tiếng → được làm lại lúc {canWorkAt:HH:mm}" +
+                             (current is null ? "" : $" | MSNV đang dùng: {current.Msnv}"));
+                ShowError("NHÂN VIÊN CHƯA NGHỈ ĐỦ 2 TIẾNG",
+                    $"MSNV {code} mới nghỉ {FormatDuration(rested)} (từ {endedAt:HH:mm}).\n" +
+                    $"Cần nghỉ đủ {MsnvRestRequired.TotalHours:0} tiếng — được làm lại lúc {canWorkAt:HH:mm}.\n" +
+                    "Vui lòng quét mã nhân viên khác.", txtPO);
                 return;
+            }
+
+            // Người đang làm (nếu có) bắt đầu nghỉ từ lúc này
+            if (current is not null)
+            {
+                SetMsnvLastEnded(current.Msnv, now);
+                AppLog.Write($"Đổi nhân viên: {current.Msnv} → {code} | {current.Msnv} làm từ {current.ScannedAt:HH:mm} " +
+                             $"({FormatDuration(now - current.ScannedAt)}), bắt đầu nghỉ lúc {now:HH:mm}");
             }
 
             txtMsnv.Text = code;
@@ -158,6 +171,57 @@ namespace auto_scan_crack
             };
             reminder.Show();
             SetStatus($"Đến giờ đổi nhân viên: quét MSNV khác {state.Msnv}  ({DateTime.Now:HH:mm:ss})");
+        }
+
+        // ===== Thời gian nghỉ của từng MSNV =====
+
+        /// <summary>MSNV phải nghỉ ít nhất khoảng này (kể từ lúc bị đổi ra) mới được quét vào làm lại.</summary>
+        private static readonly TimeSpan MsnvRestRequired = TimeSpan.FromHours(2);
+
+        private static readonly string MsnvRestFile = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "auto_scan_crack", "msnv_rest.json");
+
+        /// <summary>MSNV → lúc bắt đầu nghỉ (bị đổi sang người khác).</summary>
+        private Dictionary<string, DateTime>? _msnvLastEnded;
+
+        private Dictionary<string, DateTime> MsnvLastEnded
+        {
+            get
+            {
+                if (_msnvLastEnded is not null) return _msnvLastEnded;
+                try
+                {
+                    if (File.Exists(MsnvRestFile))
+                        _msnvLastEnded = JsonSerializer.Deserialize<Dictionary<string, DateTime>>(File.ReadAllText(MsnvRestFile));
+                }
+                catch
+                {
+                    // file hỏng → coi như chưa ai nghỉ
+                }
+                return _msnvLastEnded ??= new Dictionary<string, DateTime>();
+            }
+        }
+
+        private DateTime? GetMsnvLastEnded(string msnv) =>
+            MsnvLastEnded.TryGetValue(msnv, out var t) ? t : null;
+
+        private void SetMsnvLastEnded(string msnv, DateTime endedAt)
+        {
+            var map = MsnvLastEnded;
+            map[msnv] = endedAt;
+            // Bỏ các mục đã nghỉ quá 1 ngày (không còn ảnh hưởng)
+            foreach (var old in map.Where(kv => DateTime.Now - kv.Value > TimeSpan.FromDays(1)).Select(kv => kv.Key).ToList())
+                map.Remove(old);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(MsnvRestFile)!);
+                File.WriteAllText(MsnvRestFile, JsonSerializer.Serialize(map));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("Không lưu được thời gian nghỉ của MSNV: " + ex.Message);
+            }
         }
 
         private void SaveMsnvState()
